@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-<p align="center"><strong>Procedural landscapes for Blender 5.3</strong></p>
+<p align="center"><strong>Procedural terrain generator for Blender 5.3</strong></p>
 
 <p align="center">
   <a href="https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest"><strong>Download the latest release</strong></a>
@@ -16,7 +16,9 @@
 
 ![A turquoise river winds between rocky outcrops, sandy banks and patches of grass.](images/terrain3.png)
 
-Shape a mountain range, draw a road through a valley, or raise the water until the peaks become islands. **Terrain Generator PRO** uses Blender’s Geometry Nodes to keep the landscape editable as you refine its shape, layer materials and place vegetation.
+**Terrain Generator PRO** is a Blender add-on for creating editable 3D landscapes with Geometry Nodes. Start with one of eight terrain presets or import a heightmap. Shape mountain ranges with thermal erosion, sculpt sand dunes with wind controls, or raise the water level to turn peaks into islands.
+
+Blend rock, soil and sand by height and slope. As you adjust the terrain, the wet shoreline follows the water level and the vegetation masks update for use with Geo-Scatter.
 
 <!-- release-highlights:start -->
 ## What’s new in 2.31.7
@@ -48,13 +50,15 @@ Shape a mountain range, draw a road through a valley, or raise the water until t
   </tr>
 </table>
 
-**Eight terrain presets** · Mountains · Hills · Islands · Mesas · Alpine Scree · Ochre Badlands · Basalt Coast · Dune Field
+## Terrain presets and sand dunes
+
+Choose **Mountains**, **Hills**, **Islands**, **Mesas**, **Alpine Scree**, **Ochre Badlands**, **Basalt Coast** or **Dune Field** under **Styles & Presets**.
 
 For sand dunes, choose **Add → Mesh → Dune Field**. In the **Terrain** sidebar, turn the wind with **Direction**, soften the ridges with **Crest Smoothness** and add small ripples under **Fine Geometry**. [Dune Field guide](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#dune-field)
 
 ![Sunlight reveals fine ripples along the rolling sand dunes generated with Dune Field.](images/dune-field-2.31.6.png)
 
-## Materials that follow the landscape
+## Procedural terrain materials
 
 | Rock and scree | Water and shoreline |
 | :--- | :--- |
@@ -75,13 +79,13 @@ Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Widt
 
 ![The same shoreline with a darker, uneven band of damp sand fading inland and the Wet Shoreline controls visible.](images/shoreline-wet.png)
 
-## Detail on steep slopes
+## Adaptive topology for steep slopes
 
 ![A close view of a pale cliff face with rough stone, shadowed crevices and a darker band of sediment.](images/terrain2.png)
 
 **Adaptive Terrain Topology** adds geometry to steep slopes while keeping flatter areas lighter. Use the subdivision preview to see where new vertices go and set a vertex budget for each pass. For close shots, use **Cycles displacement** to give the surface real depth.
 
-## Scene tools and export
+## Roads, vegetation and heightmap export
 
 - **Roads and ridges.** Draw a curve on the terrain, adjust its control points and tune the road shoulders or the profile of a rocky ridge.
 - **Vegetation.** Paint placement masks, scatter your own models and control how close vegetation grows to roads, water and exposed rock. Grass and LowGround vertex groups are available for Geo-Scatter.
