@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="750" height="182" viewBox="-12 -4 750 182" role="img" aria-labelledby="name">
+  <title id="name">Terrain Generator PRO</title>
+  <g>
+    <circle cx="52" cy="26" r="17" fill="#ffb454"/>
+    <path fill="#20a8a9" d="M0 92 44 46 63 63 111 9 188 92 94 138Z"/>
+    <path fill="#58dfc4" d="M0 92 44 46 32 78 54 72 111 9 90 73 76 89 48 94 29 106Z"/>
+    <path fill="#a1f2de" d="M111 9 90 73 105 63 116 73 123 58 142 70Z"/>
+    <path fill="#a1f2de" d="M111 77C81 83 146 80 144 95C143 107 108 113 122 124.3L94 138 61 121.85C63 110 122 103 119 95C117 88 72 84 111 77Z"/>
+    <path fill="#f0f6fc" d="M0 101 94 147 188 101V110L94 156 0 110Z M0 118 94 164 188 118V126L94 172 0 126Z"/>
+  </g>
+  <g fill="#f0f6fc" fill-rule="evenodd" transform="translate(224 21) scale(1)">
+    <path transform="translate(0)" d="M0 0H70V16H44V80H26V16H0Z"/>
+    <path transform="translate(80)" d="M0 0H61V16H18V32H56V47H18V64H62V80H0Z"/>
+    <path transform="translate(155)" d="M0 0H37Q66 0 66 26Q66 44 51 50L70 80H49L32 53H18V80H0ZM18 16V38H36Q48 38 48 27Q48 16 36 16Z"/>
+    <path transform="translate(234)" d="M0 0H37Q66 0 66 26Q66 44 51 50L70 80H49L32 53H18V80H0ZM18 16V38H36Q48 38 48 27Q48 16 36 16Z"/>
+    <path transform="translate(310)" d="M0 80L30 0H50L80 80H61L56 65H24L19 80ZM29 50H51L40 18Z"/>
+    <path transform="translate(398)" d="M0 0H18V80H0Z"/>
+    <path transform="translate(431)" d="M0 0H17L53 49V0H71V80H54L18 31V80H0Z"/>
+  </g>
+  <g fill="#f0f6fc" fill-rule="evenodd" transform="translate(225 122) scale(0.42)">
+    <path transform="translate(0)" d="M71 10L63 20Q54 12 41 12C25 12 15 23 15 40S25 68 41 68Q52 68 60 63V48H39V36H73V70Q60 81 40 81C16 81 0 65 0 40S17 -1 41 -1Q60 -1 71 10Z"/>
+    <path transform="translate(105)" d="M0 0H58V13H14V33H53V46H14V67H59V80H0Z"/>
+    <path transform="translate(195)" d="M0 0H13L55 55V0H69V80H56L14 25V80H0Z"/>
+    <path transform="translate(295)" d="M0 0H58V13H14V33H53V46H14V67H59V80H0Z"/>
+    <path transform="translate(385)" d="M0 0H36Q64 0 64 25Q64 43 47 49L66 80H49L31 51H14V80H0ZM14 13V38H35Q49 38 49 25.5Q49 13 35 13Z"/>
+    <path transform="translate(476)" d="M0 80L32 0H47L79 80H64L57 62H22L15 80ZM27 49H52L39.5 16Z"/>
+    <path transform="translate(576)" d="M0 0H66V13H40V80H26V13H0Z"/>
+    <path transform="translate(663)" d="M40 -1C64 -1 80 16 80 40S64 81 40 81S0 64 0 40S16 -1 40 -1ZM40 12C24 12 15 24 15 40S24 68 40 68S65 56 65 40S56 12 40 12Z"/>
+    <path transform="translate(774)" d="M0 0H36Q64 0 64 25Q64 43 47 49L66 80H49L31 51H14V80H0ZM14 13V38H35Q49 38 49 25.5Q49 13 35 13Z"/>
+  </g>
+  <rect x="612" y="115" width="114" height="47" rx="8" fill="#ffb454"/>
+  <g fill="#112331" fill-rule="evenodd" transform="translate(630 125) scale(0.33)">
+    <path transform="translate(0)" d="M0 0H36Q65 0 65 28Q65 56 36 56H18V80H0ZM18 16V40H34Q47 40 47 28Q47 16 34 16Z"/>
+    <path transform="translate(78)" d="M0 0H37Q66 0 66 26Q66 44 51 50L70 80H49L32 53H18V80H0ZM18 16V38H36Q48 38 48 27Q48 16 36 16Z"/>
+    <path transform="translate(157)" d="M39.5 -1C64 -1 79 15 79 40S64 81 39.5 81S0 65 0 40S15 -1 39.5 -1ZM39.5 15C26 15 18.5 25 18.5 40S26 65 39.5 65S60.5 55 60.5 40S53 15 39.5 15Z"/>
+  </g>
+</svg>

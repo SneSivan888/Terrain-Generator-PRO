@@ -1,4 +1,9 @@
-<h1 align="center">Terrain Generator PRO</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="images/terrain-generator-pro-dark.svg">
+    <img src="images/terrain-generator-pro.svg" width="550" alt="Terrain Generator PRO">
+  </picture>
+</h1>
 
 <p align="center"><strong>Procedural landscapes for Blender 5.3</strong></p>
 
