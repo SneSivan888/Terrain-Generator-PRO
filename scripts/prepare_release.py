@@ -1,0 +1,82 @@
+"""Synchronize release metadata and build the installable Blender extension."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+from zipfile import ZIP_DEFLATED, ZipFile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST, = ROOT.glob("*/blender_manifest.toml")
+ADDON = MANIFEST.parent
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+
+
+def version_parts(version):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError(f"Expected a numeric major.minor.patch version, got {version!r}")
+    return tuple(map(int, version.split(".")))
+
+
+def next_version(current, previous, already_tagged):
+    version = version_parts(current)
+    if not previous or version > version_parts(previous):
+        return current
+    if already_tagged:
+        if current != previous:
+            raise ValueError("The tag and manifest versions disagree")
+        return current
+    major, minor, patch = version_parts(previous)
+    return f"{major}.{minor}.{patch + 1}"
+
+
+def update_line(path, pattern, replacement):
+    text = path.read_bytes().decode("utf-8")
+    updated, count = re.subn(pattern, replacement, text, flags=re.MULTILINE)
+    if count != 1:
+        raise ValueError(f"Expected exactly one version line in {path}")
+    path.write_bytes(updated.encode("utf-8"))
+
+
+def prepare(output):
+    tags = git("tag", "--merged", "HEAD", "--sort=-version:refname").splitlines()
+    tags = [t for t in tags if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", t)]
+    previous = tags[0] if tags else ""
+    retry = bool(previous and git("rev-list", "-1", previous) == git("rev-parse", "HEAD"))
+    current = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["version"]
+    version = next_version(current, previous[1:], retry)
+    tag = f"v{version}"
+    update_line(MANIFEST, r'^version = "[^"]+"', f'version = "{version}"')
+    update_line(ROOT / "README.md", r"^- Current version: [0-9.]+", f"- Current version: {version}")
+    update_line(ADDON / "README.md", r"^# Terrain Styles Generator Pro [0-9.]+",
+                f"# Terrain Styles Generator Pro {version}")
+
+    sources = [MANIFEST, *sorted(ADDON.glob("*.py"))]
+    snapshot = ADDON / "Source_Code.md"
+    blocks = []
+    for path in sources:
+        lang = "python" if path.suffix == ".py" else "toml"
+        blocks.append(f"## {path.name}\n\n```{lang}\n{path.read_text(encoding='utf-8').rstrip()}\n```")
+    snapshot.write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
+
+    output.mkdir(parents=True, exist_ok=True)
+    with ZipFile(output / f"Terrain_Styles_{version}_EN.zip", "w", ZIP_DEFLATED) as archive:
+        for path in [*sources, ADDON / "LICENSE.txt", ADDON / "README.md", snapshot]:
+            archive.write(path, path.name)
+
+    # Rebuild the same release notes when resuming after a successful tag push.
+    base = next((t for t in tags if t != tag), None)
+    commits = git("log", "--no-merges", "--format=- %s (%h)", f"{base}..HEAD" if base else "HEAD")
+    notes = (f"Install `Terrain_Styles_{version}_EN.zip` in Blender 5.3 using "
+             "**Preferences → Add-ons → Install from Disk**.\n\n"
+             f"## Changes\n\n{commits}\n")
+    (output / "notes.md").write_text(notes, encoding="utf-8")
+    print(version)
+
+
+if __name__ == "__main__":
+    prepare(Path(sys.argv[1]))

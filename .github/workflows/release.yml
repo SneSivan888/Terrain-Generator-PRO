@@ -1,0 +1,67 @@
+name: Release Blender extension
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*/blender_manifest.toml'
+      - 'Terrain_Styles_Generator_Pro_*/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: terrain-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Prepare version, documentation and ZIP
+        run: |
+          version=$(python scripts/prepare_release.py "$RUNNER_TEMP/dist")
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Test packaged terrain presets in Blender 5.3
+        run: |
+          python -m pip install --only-binary=:all: bpy==5.3.1
+          python -I scripts/test_extension.py "$RUNNER_TEMP/dist/Terrain_Styles_${VERSION}_EN.zip"
+      - name: Publish tested version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tag="v$VERSION"
+          asset="$RUNNER_TEMP/dist/Terrain_Styles_${VERSION}_EN.zip"
+          if git rev-parse --verify --quiet "refs/tags/$tag"; then
+            test "$(git rev-list -1 "$tag")" = "$(git rev-parse HEAD)"
+            git diff --exit-code --stat
+          else
+            git add README.md */blender_manifest.toml Terrain_Styles_Generator_Pro_*/{README.md,Source_Code.md}
+            git diff --cached --quiet || git commit -m "Release $tag"
+            git tag "$tag"
+            git push --atomic origin HEAD:main "refs/tags/$tag"
+          fi
+          if gh release view "$tag" --json isDraft,assets > "$RUNNER_TEMP/release.json"; then
+            if ! jq -e --arg name "$(basename "$asset")" 'any(.assets[]; .name == $name and .state == "uploaded")' "$RUNNER_TEMP/release.json"; then
+              gh release upload "$tag" "$asset"
+            fi
+            if jq -e '.isDraft' "$RUNNER_TEMP/release.json"; then
+              gh release edit "$tag" --draft=false
+            fi
+          else
+            gh release create "$tag" "$asset" --verify-tag --title "Terrain Styles Generator Pro $VERSION" --notes-file "$RUNNER_TEMP/dist/notes.md"
+          fi
