@@ -16,6 +16,8 @@ Shape a mountain range, draw a road through a valley, or raise the water until t
 <!-- release-highlights:start -->
 ## What’s new in 2.31.6
 
+![Sunlight reveals fine ripples along the rolling sand dunes generated with Dune Field.](images/dune-field-2.31.6.png)
+
 - **Dune Field** is now available in **Styles &amp; Presets**. Apply it to a terrain without changing its size or grid resolution. For older terrains, click **Upgrade Terrain** first.
 - Use **Add → Mesh → Dune Field** to create a 200 m square sand landscape with a 512 × 512 grid at the 3D cursor.
 - Shape ridges with wind direction, stretch, bend and crest smoothness. Add ripples and surface detail under **Fine Geometry**.
