@@ -21,7 +21,7 @@ An advanced terrain creation toolkit designed for 3D artists, environment design
   
 ![Terrain Generator PRO](images/panel1.png)
 
-##Galery
+## Galery
 
 ![Terrain Generator PRO](images/terrain.png)
 ![Terrain Generator PRO](images/terrain1.png)
