@@ -2,8 +2,32 @@
 """Viewport panel directly exposes modifier inputs."""
 import bpy
 from . import adaptive_topology as topo
-from . import presets
+from . import presets, dune_field
 from . import vegetation, mesh_detail, custom_materials, operators, nodes_builder, landscape_masks, layer_materials, road_tools, outcrop, paint_tools, paint_masks, asset_scatter
+
+
+def draw_dune_controls(layout, mod, *, standalone=False):
+    """Also expose the original inputs on Dune Field 1.0.0 objects."""
+    ids = nodes_builder.input_ids(mod.node_group)
+    sections = [
+        ('Dune Field', ('Scale', 'Seed', 'Direction', 'Stretch', 'Bend', 'Crest Smoothness', 'Variation')),
+        ('Fine Geometry', ('Ripples', 'Ripple Scale', 'Surface Detail')),
+    ]
+    if standalone:
+        sections.insert(0, ('Terrain', ('Size', 'Resolution', 'Height')))
+    for title, names in sections:
+        head, body = layout.panel('tsg_dunes_' + names[0], default_closed=False)
+        head.label(text=title)
+        if body is None:
+            continue
+        for name in names:
+            key = name
+            if not standalone:
+                key = 'Wind Direction' if name == 'Direction' else dune_field.PREFIX + name
+            if key in ids:
+                body.prop(getattr(mod.properties.inputs, ids[key]), 'value', text=name)
+        if title == 'Fine Geometry':
+            body.label(text='Ripples need a dense grid', icon='INFO')
 
 
 class TSG_PT_panel(bpy.types.Panel):
@@ -39,10 +63,15 @@ class TSG_PT_panel(bpy.types.Panel):
                 layout.operator('object.tsg_return_generator', icon='LOOP_BACK')
             return
         if not mod:
+            if obj:
+                for candidate in obj.modifiers:
+                    if candidate.type == 'NODES' and candidate.node_group and candidate.node_group.get('dune_field'):
+                        draw_dune_controls(layout, candidate, standalone=True)
+                        break
             return
         layout.label(text=obj.name, icon='OBJECT_DATA')
         if operators.TSG_OT_upgrade.poll(context):
-            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Grass & LowGround', icon='FILE_REFRESH')
+            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Dune Field', icon='FILE_REFRESH')
         preview = vegetation.preview_name(mod)
         if preview:
             title = preview.removeprefix('GeoScatter_')
@@ -58,6 +87,9 @@ class TSG_PT_panel(bpy.types.Panel):
         for title,names in [('Shape',('Size X','Size Y','Vertices X','Vertices Y','Height','Offset')),
                             ('Noise',('Seed','Scale','Detail','Roughness','Lacunarity','Warp','Wind Direction','Ridges')),
                             ('Adjustments',('Island','Coast Irregularity','Terraces','Terrace Step','Erosion Detail','Smooth','Clamp Min','Clamp Max'))]:
+            if title == 'Noise' and dune_field.ENABLED in ids and operators.socket(mod, dune_field.ENABLED).value:
+                draw_dune_controls(layout, mod)
+                continue
             head, box = layout.panel('tsg_shape_' + names[0], default_closed=title != 'Shape')
             head.label(text=title)
             if box is None:
@@ -169,7 +201,9 @@ class TSG_PT_water(bpy.types.Panel):
                     box.prop(shader.inputs['Base Color'],'default_value',text='Color')
                     box.prop(shader.inputs['Roughness'],'default_value',text='Roughness')
 
-def menu_func(self,context): self.layout.operator('mesh.tsg_generate',text='Terrain Styles',icon='MESH_GRID')
+def menu_func(self, context):
+    self.layout.operator('mesh.tsg_generate', text='Terrain Styles', icon='MESH_GRID')
+    self.layout.operator('mesh.tsg_generate', text='Dune Field', icon='MESH_GRID').dunes = True
 
 def material_slot(layout, obj, key, title):
     row = layout.row(align=True)
@@ -519,7 +553,7 @@ class TSG_PT_scatter_masks(bpy.types.Panel):
         mod = operators.modifier(obj)
         updated = 'Grass Soft Rock' in nodes_builder.input_ids(mod.node_group)
         if not updated:
-            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Grass & LowGround', icon='FILE_REFRESH')
+            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Dune Field', icon='FILE_REFRESH')
         if not vegetation.ready(mod):
             return
         current = vegetation.preview_name(mod)

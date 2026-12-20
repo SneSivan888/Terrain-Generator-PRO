@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Construct one self-contained Geometry Nodes graph per terrain object."""
 import bpy
-from . import landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
+from . import dune_field, landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
 
 GRASS_GROUP = landscape_masks.GRASS
 STONE_GROUP = 'GeoScatter_Shore_Stones'
 SOCKETS = [
  ('Size X','NodeSocketFloat',30.,1.,10000.), ('Size Y','NodeSocketFloat',30.,1.,10000.),
  ('UV Scale X','NodeSocketFloat',1.,.001,1000.), ('UV Scale Y','NodeSocketFloat',1.,.001,1000.),
- ('Vertices X','NodeSocketInt',180,2,1000), ('Vertices Y','NodeSocketInt',180,2,1000),
+ ('Vertices X','NodeSocketInt',180,2,dune_field.MAX_RESOLUTION), ('Vertices Y','NodeSocketInt',180,2,dune_field.MAX_RESOLUTION),
  ('Seed','NodeSocketFloat',1.,-10000.,10000.), ('Scale','NodeSocketFloat',.12,.001,5.),
  ('Height','NodeSocketFloat',8.,0.,1000.), ('Detail','NodeSocketFloat',5.,0.,15.),
  ('Roughness','NodeSocketFloat',.52,0.,1.), ('Lacunarity','NodeSocketFloat',2.,1.,5.),
@@ -31,7 +31,7 @@ SOCKETS = [
  ('UV Rotation Z', 'NodeSocketFloat', 0., -62.832, 62.832)] + outcrop.SOCKETS + terrain_processes.SOCKETS + paint_masks.SOCKETS + landscape_masks.TEXTURE_LOWLAND + [
  ('Runoff Image', 'NodeSocketImage', None, None, None),
  ('Runoff Texture Strength', 'NodeSocketFloat', 1., 0., 1.),
- ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS
+ ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS + dune_field.SOCKETS
 
 def input_ids(tree: bpy.types.NodeTree) -> dict[str, str]:
     return {s.name: s.identifier for s in tree.interface.items_tree if s.item_type == 'SOCKET' and s.in_out == 'INPUT'}
@@ -39,7 +39,7 @@ def input_ids(tree: bpy.types.NodeTree) -> dict[str, str]:
 def _add_inputs(tree, specs):
     for name, typ, default, low, high in specs:
         s = tree.interface.new_socket(name=name, in_out='INPUT', socket_type=typ)
-        if name in {'Grass Uses Lowlands', landscape_masks.PREVIEW_ON, landscape_masks.PREVIEW_MAT}:
+        if name in {dune_field.ENABLED, 'Grass Uses Lowlands', landscape_masks.PREVIEW_ON, landscape_masks.PREVIEW_MAT}:
             s.hide_in_modifier = True
         if default is not None: s.default_value = default
         if low is not None: s.min_value, s.max_value = low, high
@@ -60,7 +60,7 @@ def _add_inputs(tree, specs):
 
 def upgraded_group(old):
     """Preserve edits and socket identifiers on the preceding generator."""
-    if old.get('tsg_version') not in {19, 20, 21}:
+    if old.get('tsg_version') not in {19, 20, 21, 22}:
         return create_group()
     tree = old.copy()
     try:
@@ -83,8 +83,21 @@ def upgraded_group(old):
             shade = next(n for n in tree.nodes if n.label == 'Smooth normals' and n.bl_idname == 'GeometryNodeSetShadeSmooth')
             shade.domain = 'FACE'
             tree.links.new(control.outputs[adaptive_topology.SHADE], shade.inputs['Shade Smooth'])
-        _add_inputs(tree, vegetation_edges.SOCKETS)
-        vegetation_edges.attach(tree, control.outputs)
+        if old.get('tsg_version') < 22:
+            _add_inputs(tree, vegetation_edges.SOCKETS)
+            vegetation_edges.attach(tree, control.outputs)
+        # Keep the existing height branch and its socket identifiers intact.
+        _add_inputs(tree, dune_field.SOCKETS)
+        for axis in 'XY':
+            tree.interface.items_tree['Vertices ' + axis].max_value = dune_field.MAX_RESOLUTION
+        targets = [link.to_node.inputs[0] for link in control.outputs['Height'].links
+                   if link.to_node.type == 'MATH' and link.to_node.operation == 'MULTIPLY'
+                   and link.to_socket == link.to_node.inputs[1] and link.to_node.inputs[0].is_linked]
+        if len(targets) != 1:
+            raise ValueError('Could not identify the terrain height multiplier. The original terrain is unchanged.')
+        port = targets[0]
+        shape = dune_field.select_shape(tree, control.outputs, port.links[0].from_socket)
+        tree.links.new(shape, port)
         return tree
     except Exception:
         if tree.users == 0:
@@ -203,6 +216,7 @@ def create_group() -> bpy.types.NodeTree:
     is_scifi=math('COMPARE',inp.outputs['Style Index'],2.,x=-400,y=-1200)
     # Compare has a third epsilon input; default 0.5 is sufficient for integers.
     shape=mix(mix(realistic,desert,is_desert,0,350),scifi,is_scifi,200,350)
+    shape = dune_field.select_shape(tree, inp.outputs, shape)
     h=math('MULTIPLY',shape,inp.outputs['Height'],x=400,y=350)
     # Elliptical radial falloff normalized separately by X and Y dimensions.
     sep=node('ShaderNodeSeparateXYZ','Radial coordinates',-1000,-1450); link(pos.outputs[0],sep.inputs[0])

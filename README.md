@@ -42,7 +42,9 @@ Shape a mountain range, draw a road through a valley, or raise the water until t
   </tr>
 </table>
 
-**Seven terrain presets** · Mountains · Hills · Islands · Mesas · Alpine Scree · Ochre Badlands · Basalt Coast
+**Eight terrain presets** · Mountains · Hills · Islands · Mesas · Alpine Scree · Ochre Badlands · Basalt Coast · Dune Field
+
+For sand dunes, choose **Add → Mesh → Dune Field**. In the **Terrain** sidebar, turn the wind with **Direction**, soften the ridges with **Crest Smoothness** and add small ripples under **Fine Geometry**. [Dune Field guide](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#dune-field)
 
 ## Materials that follow the landscape
 

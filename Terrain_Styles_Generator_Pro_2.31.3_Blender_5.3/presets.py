@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Style recipes. Dimensions are deliberately omitted, so edits are retained."""
 from math import radians
+from . import dune_field
 
 STYLES = [('REALISTIC', 'Realistic', 'Mountains, valleys and elevation bands'),
           ('DESERT', 'Desert', 'Dunes and mesas'),
@@ -9,11 +10,14 @@ PRESETS = [('MOUNTAINS', 'Mountains', ''), ('HILLS', 'Hills', ''),
            ('ISLANDS', 'Islands', ''), ('MESAS', 'Mesas', ''),
            ('ALPINE_SCREE', 'Alpine Scree', 'Broken alpine ridges and talus fans'),
            ('OCHRE_BADLANDS', 'Ochre Badlands', 'Weathered ochre terraces and pale deposits'),
-           ('BASALT_COAST', 'Basalt Coast', 'Dark stepped sea cliffs and shingle banks')]
+           ('BASALT_COAST', 'Basalt Coast', 'Dark stepped sea cliffs and shingle banks'),
+           (dune_field.PRESET, 'Dune Field', 'Wind-shaped sand dunes with editable crests and ripples')]
 PRESET_LABELS = {key: label for key, label, _ in PRESETS}
 STYLE_INDEX = {'REALISTIC': 0, 'DESERT': 1, 'SCIFI': 2}
 DEFAULT = {'REALISTIC': 'MOUNTAINS', 'DESERT': 'DUNES', 'SCIFI': 'PLATEAUS'}
 RECIPES = {
+    dune_field.PRESET: ('DESERT', {**dune_field.DEFAULTS, 'Seed': 0., 'Scale': .12,
+        'Island': 0., 'Smooth': 0., 'Erosion Detail': 0., 'Clamp Min': -1000., 'Clamp Max': 1000.}),
     'MOUNTAINS': ('REALISTIC', {'Scale': .12, 'Height': 11., 'Detail': 5., 'Ridges': .65, 'Island': .12, 'Erosion Detail': .24, 'Terraces': 0., 'Style Intensity': .65}),
     'HILLS': ('REALISTIC', {'Scale': .09, 'Height': 3.5, 'Detail': 3., 'Ridges': .12, 'Island': 0., 'Erosion Detail': .08, 'Terraces': 0., 'Style Intensity': .3}),
     'ISLANDS': ('REALISTIC', {'Scale': .11, 'Height': 6., 'Detail': 4., 'Ridges': .4, 'Island': 1., 'Erosion Detail': .18, 'Terraces': 0., 'Style Intensity': .55, 'Show Water': True, 'Water Level': .18}),
@@ -39,7 +43,8 @@ COMMON = {'Detail': 4., 'Roughness': .52, 'Lacunarity': 2., 'Seed': 1., 'Offset'
           'Stone Band Width': 2., 'Stone Band Fade': .6, 'Dune Realism': 0., 'Dune Bend': 1.8, 'Dune Asymmetry': .64, 'Dune Sharpness': 1.1}
 
 # These are local-height ranges for the initial color palette, not geometry limits.
-BAND_RANGES = {'MOUNTAINS': (0., 4.6), 'HILLS': (-.6, 1.1), 'ISLANDS': (-.2, 1.5),
+BAND_RANGES = {dune_field.PRESET: (-5., 5.),
+               'MOUNTAINS': (0., 4.6), 'HILLS': (-.6, 1.1), 'ISLANDS': (-.2, 1.5),
                'DUNES': (-2.5, 3.), 'MESAS': (-3., 3.5),
                'PLATEAUS': (-1.8, 1.4), 'CRATERS': (-3., 3.5),
                'ALPINE_SCREE': (.8, 6.5), 'OCHRE_BADLANDS': (-3., 4.),

@@ -5,7 +5,7 @@ import random
 from pathlib import Path
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
-from . import nodes_builder, materials, presets, landscape_masks, layer_materials, pbr_maps, mesh_detail, vegetation
+from . import adaptive_topology, dune_field, nodes_builder, materials, presets, landscape_masks, layer_materials, pbr_maps, mesh_detail, vegetation
 
 def modifier(obj):
     if not obj: return None
@@ -48,7 +48,7 @@ def ensure_uv_layer(obj) -> None:
 
 MASK_NAMES = (landscape_masks.GRASS, landscape_masks.LOWGROUND)
 LEGACY_MASKS = (nodes_builder.STONE_GROUP, *landscape_masks.GROUPS)
-GENERATOR_VERSION = 22
+GENERATOR_VERSION = 23
 
 def ensure_scatter_groups(obj: bpy.types.Object) -> None:
     for name in MASK_NAMES:
@@ -96,12 +96,18 @@ def apply_recipe(obj, preset: str, reset_common: bool = True, *, keep_surface: b
     if not mod: raise ValueError('Select a Terrain Styles object first')
     style, values=presets.RECIPES[preset]
     available=nodes_builder.input_ids(mod.node_group)
+    if preset == dune_field.PRESET:
+        if dune_field.ENABLED not in available:
+            raise ValueError('Use Upgrade Terrain before choosing Dune Field')
+        # Match the original 10 m relief on a 200 m field without resizing existing terrain.
+        span = min(socket(mod, 'Size ' + axis).value for axis in 'XY')
+        values = {**values, 'Height': span * .05}
     if preset in materials.LANDFORM_SURFACES and 'Thermal Steps' not in available:
         raise ValueError('Upgrade this terrain for heightmaps and erosion first')
     old=socket(mod,'Material').value
     mat = old if keep_surface else None
     if mat is None:
-        mat=materials.create_material(style, preset=preset)
+        mat=materials.create_material(style, preset='DUNES' if preset == dune_field.PRESET else preset)
         remap=next((n for n in mat.node_tree.nodes if n.bl_idname=='ShaderNodeMapRange' and n.label=='Height range in metres'),None)
         if remap:
             remap.inputs['From Min'].default_value,remap.inputs['From Max'].default_value=presets.BAND_RANGES[preset]
@@ -116,6 +122,8 @@ def apply_recipe(obj, preset: str, reset_common: bool = True, *, keep_surface: b
         if k in available: set_input(mod,k,v)
     for k,v in values.items():
         if k in available: set_input(mod,k,v)
+    if dune_field.ENABLED in available:
+        set_input(mod, dune_field.ENABLED, preset == dune_field.PRESET)
     set_input(mod,'Style Index',presets.STYLE_INDEX[style])
     obj.active_material=mat
     set_input(mod,'Material',mat)
@@ -129,6 +137,12 @@ def apply_recipe(obj, preset: str, reset_common: bool = True, *, keep_surface: b
 
 class TSG_OT_generate(bpy.types.Operator):
     bl_idname='mesh.tsg_generate'; bl_label='Generate Terrain'; bl_description='Create a procedural Geometry Nodes terrain'; bl_options={'REGISTER','UNDO'}
+    dunes: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
     def execute(self, context):
         obj=None; group=None
         try:
@@ -138,7 +152,13 @@ class TSG_OT_generate(bpy.types.Operator):
             obj.select_set(True); context.view_layer.objects.active=obj
             ensure_scatter_groups(obj)
             group=nodes_builder.create_group(); group['tsg_generator']=True; group['tsg_version']=GENERATOR_VERSION; mod=obj.modifiers.new('Terrain Geometry','NODES'); mod.node_group=group
-            apply_recipe(obj, presets.DEFAULT['REALISTIC'])
+            if self.dunes:
+                obj.name = 'Dune Field'
+                for axis in 'XY':
+                    set_input(mod, 'Size ' + axis, dune_field.SIZE)
+                    set_input(mod, 'Vertices ' + axis, dune_field.RESOLUTION)
+                set_input(mod, adaptive_topology.ON, False)
+            apply_recipe(obj, dune_field.PRESET if self.dunes else presets.DEFAULT['REALISTIC'])
             vegetation.initialize(context, obj)
             self.report({'INFO'},'Procedural terrain created'); return {'FINISHED'}
         except Exception as exc:
@@ -176,7 +196,9 @@ class TSG_OT_reset(bpy.types.Operator):
     def poll(cls,context): return modifier(context.active_object) is not None
     def execute(self,context):
         try:
-            obj=context.active_object; apply_recipe(obj,presets.DEFAULT.get(obj.get('tsg_style'),'MOUNTAINS'))
+            obj = context.active_object
+            default = presets.DEFAULT.get(obj.get('tsg_style'), 'MOUNTAINS')
+            apply_recipe(obj, dune_field.PRESET if obj.get('tsg_preset') == dune_field.PRESET else default)
             self.report({'INFO'},'Style defaults restored; dimensions retained'); return {'FINISHED'}
         except Exception as exc: self.report({'ERROR'},str(exc)); return {'CANCELLED'}
 
@@ -186,7 +208,11 @@ class TSG_OT_random_seed(bpy.types.Operator):
     def poll(cls,context): return modifier(context.active_object) is not None
     def execute(self,context):
         try:
-            obj=context.active_object; set_input(modifier(obj),'Seed',float(random.randrange(-9999,10000)))
+            obj = context.active_object
+            if obj.get('tsg_preset') == dune_field.PRESET:
+                set_input(modifier(obj), dune_field.PREFIX + 'Seed', random.randrange(10001))
+            else:
+                set_input(modifier(obj), 'Seed', float(random.randrange(-9999,10000)))
             obj.update_tag(refresh={'OBJECT','DATA'}); return {'FINISHED'}
         except Exception as exc: self.report({'ERROR'},str(exc)); return {'CANCELLED'}
 

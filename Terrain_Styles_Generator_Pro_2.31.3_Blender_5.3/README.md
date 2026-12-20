@@ -6,10 +6,21 @@ Build procedural landscapes in Blender 5.3 with Geometry Nodes, layered material
 
 1. In Blender, open **Edit → Preferences → Add-ons**. Choose **Install from Disk** from the menu and select the extension ZIP. Enable Terrain Styles Generator Pro.
 2. Place the 3D cursor where the terrain should appear. In the 3D Viewport press **N** and open **Terrain**. Click **Generate Terrain** or use **Add → Mesh → Terrain Styles**. New terrain starts with Mountains.
-3. Select the terrain and open **Styles & Presets**. Choose Mountains, Hills, Islands, Mesas, Alpine Scree, Ochre Badlands or Basalt Coast from the dropdown. The preset applies immediately to the selected terrain. To vary the result, adjust **Noise → Seed**.
+3. Select the terrain and open **Styles & Presets**. Choose Mountains, Hills, Islands, Mesas, Alpine Scree, Ochre Badlands, Basalt Coast or Dune Field from the dropdown. The preset applies immediately to the selected terrain. To vary the result, adjust **Noise → Seed** or **Dune Field → Seed**.
 4. Use **Material Preview** or **Rendered** shading to inspect the surface. Start at a low resolution and increase **Vertices X/Y** for the final result. Narrow riverbanks and beaches need enough vertices to capture their shape.
 
 Save a copy before upgrading an older terrain. **Upgrade Terrain** rebuilds the node group and retains matching inputs. Changes to generation algorithms can change the shape.
+
+## Dune Field
+
+In Object Mode, use **Add → Mesh → Dune Field** to create a sand landscape at the 3D cursor. It starts with the original Dune Field 1.0.0 settings of 200 × 200 m, 512 × 512 vertices and 10 m of height scale. Adaptive topology starts off to keep the grid regular.
+
+For an existing generated landscape, choose **Terrain → Styles & Presets → Dune Field**. On older terrain, save a copy and click **Upgrade Terrain** first. The preset keeps both grid dimensions, the resolution and the adaptive topology setting. It sets the height scale to 5% of the shorter side. The standard **Generate Terrain** button still creates Mountains.
+
+- **Shape** controls size, vertex count, height and offset. Set both axes to the same values for a square field.
+- **Dune Field** replaces Noise while this preset is active. Adjust **Scale** for dune spacing, **Seed** for a new pattern and **Direction** for wind orientation. Use **Stretch** and **Bend** to shape the ridges, then refine **Crest Smoothness** and **Variation**.
+- **Fine Geometry** changes the mesh itself. Increase **Ripples** and adjust **Ripple Scale** for wind marks. Raise **Surface Detail** to break up smooth patches. Start with a low vertex count when testing and increase it for the final shot. A 2048 × 2048 grid exceeds four million vertices before refinement.
+- The integrated field supports terrain materials, water, masks, heightmap export and mesh conversion. Objects saved by the separate Dune Field 1.0.0 add-on still expose their original controls in the Terrain sidebar. They retain their original node graph.
 
 ## Shape and heightmaps
 
