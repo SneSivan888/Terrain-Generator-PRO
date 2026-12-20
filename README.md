@@ -65,6 +65,10 @@ Combine height, slope, noise and painted masks to control where each material ap
 
 ### Wet Shoreline
 
+[**Download the interactive Wet Shoreline slider**](https://github.com/SneSivan888/Terrain-Generator-PRO/raw/refs/heads/main/docs/Wet-Shoreline-2.31.7.zip) (ZIP, 7.5 MB)
+
+Extract the ZIP, open `Wet-Shoreline-2.31.7.html` in your browser and drag the divider to compare dry and wet sand. Both images are included, so it works offline.
+
 Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Width** and **Softness** to control how far the moisture spreads and how gradually it fades. Use **Edge Variation** and **Patch Size** to break up the edge. [Wet Shoreline guide](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#wet-shoreline)
 
 **Wet Shoreline off**

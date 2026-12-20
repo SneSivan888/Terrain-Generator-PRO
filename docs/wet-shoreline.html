@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wet Shoreline • Terrain Generator PRO</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #0d1921; color: #f4f8fa; font: 16px/1.5 system-ui,sans-serif }
+    main { width: min(1280px,94%); margin: 5vh auto }
+    small { font-weight: 750; color: #63e0cd; letter-spacing: .13em }
+    h1 { font-size: clamp(24px,4vw,36px); line-height: 1.2; margin: 8px 0 20px }
+    figure { --split: 50%; position: relative; aspect-ratio: 1850 / 905; overflow: hidden;
+             border-radius: 12px; margin: 0; user-select: none; isolation: isolate }
+    /* Show the same 1850 x 905 area in both original Blender screenshots.
+       The wet view starts 71 px to the right, the dry view 10 px lower. */
+    img { position: absolute; display: block; max-width: none; pointer-events: none }
+    #wet { width: calc(100% * 2218 / 1850); left: calc(-100% * 71 / 1850); top: 0 }
+    #dry { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--split)) 0 0) }
+    #dry img { width: calc(100% * 2152 / 1850); left: 0; top: calc(-100% * 10 / 905) }
+    .divider { position: absolute; top: 0; bottom: 0; left: var(--split); width: 2px;
+               background: white; transform: translateX(-1px); box-shadow: 0 0 5px #0006 }
+    .divider::after { content: '‹  ›'; position: absolute; top: 50%; left: 50%;
+                      transform: translate(-50%,-50%); background: white; color: #0d1921;
+                      width: 42px; text-align: center; border-radius: 50%; font: 700 23px/42px system-ui }
+    input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0;
+            cursor: ew-resize; margin: 0; touch-action: pan-y }
+    figure:focus-within, button:focus-visible { outline: 2px solid #63e0cd; outline-offset: 4px }
+    .controls { display: flex; justify-content: space-between; margin-top: 12px; gap: 6px }
+    button { color: white; background: #203844; border: 1px solid #355461; padding: 9px 14px;
+             border-radius: 9px; font: inherit; cursor: pointer }
+    button:hover, button[aria-pressed="true"] { background: #166a69 }
+    p { color: #b4cbd3 }
+    @media (max-width: 460px) { small { font-size: 11px; letter-spacing: .07em } button { font-size: 14px; padding: 9px 8px } }
+  </style>
+</head>
+<body>
+  <main>
+    <small>TERRAIN GENERATOR PRO &nbsp; / &nbsp; BLENDER 5.3</small>
+    <h1>Wet Shoreline</h1>
+    <figure>
+      <img id="wet" src="../images/shoreline-wet.png" alt="Damp sand fades into a dry bank above the turquoise water.">
+      <div id="dry"><img src="../images/shoreline-dry.png" alt="The same beach with Wet Shoreline off."></div>
+      <span class="divider" aria-hidden="true"></span>
+      <input type="range" min="0" max="100" value="50" aria-label="Dry sand shown" aria-describedby="hint">
+    </figure>
+    <div class="controls">
+      <button data-split="100">Dry sand</button>
+      <button data-split="50">Compare</button>
+      <button data-split="0">Wet sand</button>
+    </div>
+    <p id="hint">Drag the divider or use the arrow keys. Compare dry sand on the left with damp sand on the right.</p>
+  </main>
+  <script>
+    const slider = document.querySelector('input');
+    const frame = document.querySelector('figure');
+    const buttons = document.querySelectorAll('button');
+    function show(value) {
+      slider.value = value;
+      frame.style.setProperty('--split', value + '%');
+      slider.setAttribute('aria-valuetext', value + '% dry, ' + (100 - value) + '% wet');
+      for (const button of buttons) {
+        button.setAttribute('aria-pressed', button.dataset.split === value);
+      }
+    }
+    slider.addEventListener('input', () => show(slider.value));
+    for (const button of buttons) button.addEventListener('click', () => show(button.dataset.split));
+    show(slider.value);
+  </script>
+</body>
+</html>
