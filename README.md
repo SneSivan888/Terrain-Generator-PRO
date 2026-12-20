@@ -1,42 +1,64 @@
-# Terrain Generator PRO
+<h1 align="center">Terrain Generator PRO</h1>
 
-**Professional procedural landscape creation for Blender 5.3**
+<p align="center"><strong>Procedural landscapes for Blender 5.3</strong></p>
 
-An advanced terrain creation toolkit designed for 3D artists, environment designers and stock content creators.
+<p align="center">
+  <a href="https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest"><strong>Download the latest release</strong></a>
+  · <a href="#quick-start">Quick start</a>
+  · <a href="Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md">User guide</a>
+  · <a href="https://github.com/SneSivan888/Terrain-Generator-PRO/releases">Release notes</a>
+</p>
 
-## Key Features
+![A turquoise river winds between rocky outcrops, sandy banks and patches of grass.](images/terrain3.png)
 
-- Procedural landscape generation
-- Geometry Nodes workflow
-- Realistic mountains, valleys and geological formations
-- Advanced terrain shaping and erosion
-- Heightmap generation
-- Adaptive subdivision and displacement
-- Multi-layer PBR material blending
-- Triplanar texture mapping
-- Procedural roads and water surfaces
-- Rock outcrop generation
-- GeoScatter-compatible vegetation masks
-- Terrain conversion to editable mesh
-  
-![Terrain Generator PRO](images/panel1.png)
+Shape a mountain range, draw a road through a valley, or raise the water until the peaks become islands. **Terrain Generator PRO** uses Blender’s Geometry Nodes to keep the landscape editable as you refine its shape, layer materials and place vegetation.
 
-## Galery
+## Quick start
 
-![Terrain Generator PRO](images/terrain.png)
-![Terrain Generator PRO](images/terrain1.png)
-![Terrain Generator PRO](images/terrain2.png)
-![Terrain Generator PRO](images/terrain3.png)
+1. Download `Terrain_Styles_*_EN.zip` from the **Assets** section of the [latest release](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest). Keep the ZIP intact.
+2. In Blender, open **Edit → Preferences → Add-ons**. Choose **Install from Disk** from the menu, select the ZIP and enable **Terrain Styles Generator Pro**.
+3. In the 3D Viewport, press **N** and open the **Terrain** tab. Click **Generate Terrain** to create a mountain landscape at the 3D cursor.
 
-## Installation
+<table>
+  <tr>
+    <td width="58%" valign="middle">
+      <h3>Try a coastal scene</h3>
+      <p>With the terrain selected, open <strong>Styles &amp; Presets</strong> and choose <strong>Basalt Coast</strong>. The preset applies immediately.</p>
+      <p>Change <strong>Noise → Seed</strong> to explore different coastlines. Adjust <strong>Water → Water Level</strong> to expose beaches or isolate rock formations.</p>
+      <p>Switch to <strong>Material Preview</strong> to inspect the shoreline. Start with a low vertex count while composing the scene, then increase <strong>Shape → Vertices X/Y</strong> to resolve narrow channels.</p>
+    </td>
+    <td width="42%" align="center">
+      <img src="images/panel1.png" width="398" alt="The Terrain Styles sidebar in Blender, with Generate Terrain above the shape, material, water, road and scatter controls.">
+    </td>
+  </tr>
+</table>
 
-Download the `Terrain_Styles_*_EN.zip` asset from the [latest release](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest). In Blender 5.3 choose **Preferences → Add-ons → Install from Disk** and select that ZIP.
+**Seven terrain presets** · Mountains · Hills · Islands · Mesas · Alpine Scree · Ochre Badlands · Basalt Coast
 
-## Technical Information
+## Materials that follow the landscape
 
-- Blender: 5.3
-- Language: Python
+| Rock and scree | Water and shoreline |
+| :--- | :--- |
+| ![Warm light catches exposed rock ledges above loose gravel.](images/terrain.png) | ![Pale, weathered hills reflected in still water at the edge of a basin.](images/terrain1.png) |
+| Use slope masks to expose rock on steep faces and blend loose scree into gentler slopes. Triplanar mapping helps prevent texture stretching on cliffs. | Set the water level, then adjust the width of the beach and the transition to the seabed. The water surface and the ground beneath it have separate materials. |
+
+Combine height, slope, noise and painted masks to control where each material appears. Preview a mask in isolation, then save the layer stack as a **Material Preset** to reuse on another terrain or an existing mesh.
+
+## Detail on steep slopes
+
+![A close view of a pale cliff face with rough stone, shadowed crevices and a darker band of sediment.](images/terrain2.png)
+
+**Adaptive Terrain Topology** adds geometry to steep slopes while keeping flatter areas lighter. Use the subdivision preview to see where new vertices go and set a vertex budget for each pass. For close shots, use **Cycles displacement** to give the surface real depth.
+
+## Scene tools and export
+
+- **Roads and ridges.** Draw a curve on the terrain, adjust its control points and tune the road shoulders or the profile of a rocky ridge.
+- **Vegetation.** Paint placement masks, scatter your own models and control how close vegetation grows to roads, water and exposed rock. Grass and LowGround vertex groups are available for Geo-Scatter.
+- **Heightmaps.** Generate a heightmap, shape the slopes with thermal erosion and export the final elevation map as a PNG up to 4096 × 4096 pixels.
+- **Editable meshes.** Convert the terrain to a separate mesh, optionally bake displacement into its vertices and keep the original generator for revisions.
+
+## Project
+
 - Current version: 2.31.5
-- Developer: Ivan Sanek
-
-Designed to streamline the creation of highly detailed, photorealistic natural environments.
+- Developed by **Ivan Sanek** for Blender 5.3 using Python and Geometry Nodes
+- [GPL-3.0-or-later](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/LICENSE.txt) · [Build and release guide](docs/RELEASING.md)
