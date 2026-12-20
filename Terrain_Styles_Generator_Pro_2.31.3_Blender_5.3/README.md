@@ -1,4 +1,4 @@
-# Terrain Styles Generator Pro 2.31.5
+# Terrain Styles Generator Pro 2.31.6
 
 Build procedural landscapes in Blender 5.3 with Geometry Nodes, layered materials, editable paths and scatter masks.
 

@@ -14,12 +14,14 @@
 Shape a mountain range, draw a road through a valley, or raise the water until the peaks become islands. **Terrain Generator PRO** uses Blender’s Geometry Nodes to keep the landscape editable as you refine its shape, layer materials and place vegetation.
 
 <!-- release-highlights:start -->
-## What’s new in 2.31.5
+## What’s new in 2.31.6
 
-- **Simpler Noise controls.** The panel now shows eight controls for shaping the terrain, from Seed and Scale to Wind Direction and Ridges.
-- **Existing terrain keeps its shape.** Style Intensity and the four dune settings are hidden in the panel. Their values remain in Geometry Nodes.
+- **Dune Field** is now available in **Styles &amp; Presets**. Apply it to a terrain without changing its size or grid resolution. For older terrains, click **Upgrade Terrain** first.
+- Use **Add → Mesh → Dune Field** to create a 200 m square sand landscape with a 512 × 512 grid at the 3D cursor.
+- Shape ridges with wind direction, stretch, bend and crest smoothness. Add ripples and surface detail under **Fine Geometry**.
+- Open an object from the standalone Dune Field 1.0.0 add-on to edit its original controls in the **Terrain** sidebar.
 
-[View release](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.31.5)
+[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.31.6)
 <!-- release-highlights:end -->
 
 ## Quick start
@@ -70,6 +72,6 @@ Combine height, slope, noise and painted masks to control where each material ap
 
 ## Project
 
-- Current version: 2.31.5
+- Current version: 2.31.6
 - Developed by **Ivan Sanek** for Blender 5.3 using Python and Geometry Nodes
 - [GPL-3.0-or-later](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/LICENSE.txt) · [Build and release guide](docs/RELEASING.md)

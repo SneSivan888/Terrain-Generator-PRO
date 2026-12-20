@@ -3,7 +3,7 @@
 ```toml
 schema_version = "1.0.0"
 id = "terrain_styles_53"
-version = "2.31.5"
+version = "2.31.6"
 name = "Terrain Styles Generator Pro"
 tagline = "Build layered terrain with editable paths and scatter masks"
 maintainer = "Terrain Styles contributors"
@@ -2003,6 +2003,149 @@ def draw_material_layers(body, obj, zone):
         op = preview.operator('object.tsg_custom_layer', icon='HIDE_OFF', depress=active,
                               text='End Mask Preview' if active else 'Preview Mask')
         op.action, op.zone = 'PREVIEW', zone
+```
+
+## dune_field.py
+
+```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Dune Field 1.0.0 adapted for the shared Terrain Styles grid and height pipeline."""
+import bpy
+
+PRESET = 'DUNE_FIELD'
+ENABLED = 'Use Dune Field'
+PREFIX = 'Dune Field '
+SIZE = 200.
+RESOLUTION = 512
+MAX_RESOLUTION = 2048
+
+# Keep these separate from the original desert style's noise and bend inputs.
+CONTROLS = [
+    ('Scale', 5., .1, 50.),
+    ('Seed', 0, 0, 10000),
+    ('Stretch', 1., .15, 5.), ('Bend', .2, 0., .9),
+    ('Crest Smoothness', .01, 0., 1.), ('Variation', .5, 0., 1.),
+    ('Ripples', 0., 0., 5.), ('Ripple Scale', 1., .05, 2.),
+    ('Surface Detail', 0., 0., 1.)]
+SOCKETS = [(ENABLED, 'NodeSocketBool', False, None, None)] + [
+    (PREFIX + name, 'NodeSocketInt' if isinstance(value, int) else 'NodeSocketFloat',
+     value, low, high) for name, value, low, high in CONTROLS]
+DEFAULTS = {PREFIX + name: value for name, value, _, _ in CONTROLS}
+
+
+def select_shape(tree, inputs, original):
+    """Switch the normalized height field before height, offset and terrain effects."""
+    frame = tree.nodes.new('NodeFrame')
+    frame.label = 'Dune Field • wind, crests and fine geometry'
+    frame.location = (-1200, -6000)
+
+    def node(kind, label, x, y, **settings):
+        n = tree.nodes.new(kind)
+        n.parent = frame
+        n.label = label
+        n.location = (x*240, y*450)
+        for key, value in settings.items():
+            setattr(n, key, value)
+        return n
+
+    def put(n, key, value):
+        if isinstance(value, bpy.types.NodeSocket):
+            tree.links.new(value, n.inputs[key])
+        else:
+            n.inputs[key].default_value = value
+
+    def calc(op, a, b, x, y):
+        n = node('ShaderNodeMath', op, x, y, operation=op)
+        put(n, 0, a)
+        put(n, 1, b)
+        return n.outputs[0]
+
+    def mapping(v, loc, rot, scale, x, y):
+        mul = node('ShaderNodeVectorMath','Scale',x,y,operation='MULTIPLY')
+        put(mul,0,v)
+        put(mul,1,scale)
+        r = node('ShaderNodeVectorRotate','Rotate',x,y-.3,rotation_type='EULER_XYZ')
+        put(r,0,mul.outputs[0])
+        put(r,'Rotation',rot)
+        n = node('ShaderNodeVectorMath','Translate',x,y-.7,operation='ADD')
+        put(n,0,r.outputs[0])
+        put(n,1,loc)
+        mul.hide = r.hide = n.hide = True
+        return n.outputs[0]
+
+    def mix(mode, a, b, fac, x, y):
+        n = node('ShaderNodeMix', mode, x, y, data_type='RGBA', blend_type=mode)
+        for i, val in ((0, fac), (6, a), (7, b)):
+            put(n, i, (val,val,val,1.) if i and isinstance(val,float) else val)
+        return n.outputs[2]
+
+    def noise(v, scale, detail, rough, distortion, x, y, dim='3D'):
+        n = node('ShaderNodeTexNoise', 'Sand noise', x, y, noise_dimensions=dim)
+        for key, val in zip(('Vector','Scale','Detail','Roughness','Distortion'),
+                            (v,scale,detail,rough,distortion)):
+            put(n,key,val)
+        return n.outputs[0]
+
+    def cells(v, scale, x, y, smooth=None, dim='3D'):
+        n = node('ShaderNodeTexVoronoi', 'Dune cells', x, y, voronoi_dimensions=dim)
+        if smooth is not None:
+            n.feature = 'SMOOTH_F1'
+            put(n,'Smoothness',smooth)
+        put(n,'Vector',v)
+        put(n,'Scale',scale)
+        return n.outputs['Distance']
+
+    p = {name: inputs[PREFIX + name] for name, *_ in CONTROLS}
+    pos = node('GeometryNodeInputPosition', 'Position', -5, 1).outputs[0]
+    unit = node('ShaderNodeCombineXYZ', 'Normalize terrain dimensions', -5, -1)
+    for i, axis in enumerate('XY'):
+        put(unit, i, calc('DIVIDE', 1., inputs['Size ' + axis], -6, -i))
+    rot = node('ShaderNodeCombineXYZ', 'Wind', -5, -2)
+    put(rot, 2, inputs['Wind Direction'])
+    uv = mapping(pos, (.5, .5, 0.), rot.outputs[0], unit.outputs[0], -4, 1)
+    offset = node('ShaderNodeCombineXYZ','Seed',-4,-1)
+    put(offset,0,calc('ADD',2.,p['Seed'],-5,-3))
+    stretch = node('ShaderNodeCombineXYZ','Stretch',-4,-2)
+    put(stretch,0,1.)
+    put(stretch,1,p['Stretch'])
+    put(stretch,2,1.)
+    mapped = mapping(uv,offset.outputs[0],(0.,)*3,stretch.outputs[0],-3,1)
+    bend = noise(uv,1.5,4.,.5,1.5,-3,0)
+    domain = mix('DARKEN',mapped,bend,p['Bend'],-2,1)
+    base = cells(domain,p['Scale'],-1,1,p['Crest Smoothness'])
+    relief = calc('MULTIPLY',base,1.5,0,1)
+    variation = noise(mapped,p['Scale'],2.,1.,1.,0,0)
+    main = mix('OVERLAY',relief,variation,p['Variation'],1,1)
+
+    # Fine displacement is optional because it needs a dense grid.
+    bands = mapping(uv,(0.,)*3,(0.,)*3,(1.,5.,1.),-2,-2)
+    freq = p['Ripple Scale']
+    a = cells(bands,calc('MULTIPLY',freq,120.,-1,-1),0,-1,0.)
+    warped = mix('OVERLAY',bands,noise(uv,40.,1.,0.,.2,-2,-3,'2D'),.08,-1,-3)
+    b = cells(warped,calc('MULTIPLY',freq,150.,-1,-2),0,-3,dim='2D')
+    fine = mix('OVERLAY',main,a,calc('MULTIPLY',p['Ripples'],.005,1,-1),2,1)
+    fine = mix('OVERLAY',fine,calc('MULTIPLY',b,.1,1,-3),
+               calc('MULTIPLY',p['Ripples'],.01,2,-1),3,1)
+    fine = mix('LIGHTEN',fine,noise(uv,20.,5.,1.,0.,2,-3),
+               calc('MULTIPLY',p['Surface Detail'],.02,3,-1),4,1)
+    total = 0.
+    for i,(v,f) in enumerate(((uv,40.),(mapping(uv,(4.2,)*3,(0.,)*3,(1.,)*3,0,-6),50.),
+                              (mapping(uv,(-8.8,)*3,(-13.,)*3,(1.6,)*3,0,-8),60.))):
+        y = -4-2*i
+        mask = node('ShaderNodeValToRGB','Detail mask',2,y)
+        mask.color_ramp.elements[0].position = .622727
+        mask.color_ramp.elements[1].position = .913636
+        put(mask,0,noise(v,f,5.,1.,0.,1,y))
+        detail = calc('MULTIPLY',cells(v,f,1,y-1),mask.outputs[0],4,y)
+        total = calc('ADD',total,detail,5,y)
+    result = mix('SCREEN',fine,calc('MULTIPLY',total,.25,6,-3),
+                 calc('MULTIPLY',p['Surface Detail'],.7,6,-1),7,1)
+    shape = calc('SUBTRACT', result, .5, 8, 1)
+    switch = node('GeometryNodeSwitch', 'Dune Field', 9, 1, input_type='FLOAT')
+    put(switch, 'Switch', inputs[ENABLED])
+    put(switch, 'False', original)
+    put(switch, 'True', shape)
+    return switch.outputs[0]
 ```
 
 ## heightmaps.py
@@ -4922,14 +5065,14 @@ CLASSES=(MeshStyle,ApplyMesh,MeshPanel)
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Construct one self-contained Geometry Nodes graph per terrain object."""
 import bpy
-from . import landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
+from . import dune_field, landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
 
 GRASS_GROUP = landscape_masks.GRASS
 STONE_GROUP = 'GeoScatter_Shore_Stones'
 SOCKETS = [
  ('Size X','NodeSocketFloat',30.,1.,10000.), ('Size Y','NodeSocketFloat',30.,1.,10000.),
  ('UV Scale X','NodeSocketFloat',1.,.001,1000.), ('UV Scale Y','NodeSocketFloat',1.,.001,1000.),
- ('Vertices X','NodeSocketInt',180,2,1000), ('Vertices Y','NodeSocketInt',180,2,1000),
+ ('Vertices X','NodeSocketInt',180,2,dune_field.MAX_RESOLUTION), ('Vertices Y','NodeSocketInt',180,2,dune_field.MAX_RESOLUTION),
  ('Seed','NodeSocketFloat',1.,-10000.,10000.), ('Scale','NodeSocketFloat',.12,.001,5.),
  ('Height','NodeSocketFloat',8.,0.,1000.), ('Detail','NodeSocketFloat',5.,0.,15.),
  ('Roughness','NodeSocketFloat',.52,0.,1.), ('Lacunarity','NodeSocketFloat',2.,1.,5.),
@@ -4952,7 +5095,7 @@ SOCKETS = [
  ('UV Rotation Z', 'NodeSocketFloat', 0., -62.832, 62.832)] + outcrop.SOCKETS + terrain_processes.SOCKETS + paint_masks.SOCKETS + landscape_masks.TEXTURE_LOWLAND + [
  ('Runoff Image', 'NodeSocketImage', None, None, None),
  ('Runoff Texture Strength', 'NodeSocketFloat', 1., 0., 1.),
- ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS
+ ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS + dune_field.SOCKETS
 
 def input_ids(tree: bpy.types.NodeTree) -> dict[str, str]:
     return {s.name: s.identifier for s in tree.interface.items_tree if s.item_type == 'SOCKET' and s.in_out == 'INPUT'}
@@ -4960,7 +5103,7 @@ def input_ids(tree: bpy.types.NodeTree) -> dict[str, str]:
 def _add_inputs(tree, specs):
     for name, typ, default, low, high in specs:
         s = tree.interface.new_socket(name=name, in_out='INPUT', socket_type=typ)
-        if name in {'Grass Uses Lowlands', landscape_masks.PREVIEW_ON, landscape_masks.PREVIEW_MAT}:
+        if name in {dune_field.ENABLED, 'Grass Uses Lowlands', landscape_masks.PREVIEW_ON, landscape_masks.PREVIEW_MAT}:
             s.hide_in_modifier = True
         if default is not None: s.default_value = default
         if low is not None: s.min_value, s.max_value = low, high
@@ -4981,7 +5124,7 @@ def _add_inputs(tree, specs):
 
 def upgraded_group(old):
     """Preserve edits and socket identifiers on the preceding generator."""
-    if old.get('tsg_version') not in {19, 20, 21}:
+    if old.get('tsg_version') not in {19, 20, 21, 22}:
         return create_group()
     tree = old.copy()
     try:
@@ -5004,8 +5147,21 @@ def upgraded_group(old):
             shade = next(n for n in tree.nodes if n.label == 'Smooth normals' and n.bl_idname == 'GeometryNodeSetShadeSmooth')
             shade.domain = 'FACE'
             tree.links.new(control.outputs[adaptive_topology.SHADE], shade.inputs['Shade Smooth'])
-        _add_inputs(tree, vegetation_edges.SOCKETS)
-        vegetation_edges.attach(tree, control.outputs)
+        if old.get('tsg_version') < 22:
+            _add_inputs(tree, vegetation_edges.SOCKETS)
+            vegetation_edges.attach(tree, control.outputs)
+        # Keep the existing height branch and its socket identifiers intact.
+        _add_inputs(tree, dune_field.SOCKETS)
+        for axis in 'XY':
+            tree.interface.items_tree['Vertices ' + axis].max_value = dune_field.MAX_RESOLUTION
+        targets = [link.to_node.inputs[0] for link in control.outputs['Height'].links
+                   if link.to_node.type == 'MATH' and link.to_node.operation == 'MULTIPLY'
+                   and link.to_socket == link.to_node.inputs[1] and link.to_node.inputs[0].is_linked]
+        if len(targets) != 1:
+            raise ValueError('Could not identify the terrain height multiplier. The original terrain is unchanged.')
+        port = targets[0]
+        shape = dune_field.select_shape(tree, control.outputs, port.links[0].from_socket)
+        tree.links.new(shape, port)
         return tree
     except Exception:
         if tree.users == 0:
@@ -5124,6 +5280,7 @@ def create_group() -> bpy.types.NodeTree:
     is_scifi=math('COMPARE',inp.outputs['Style Index'],2.,x=-400,y=-1200)
     # Compare has a third epsilon input; default 0.5 is sufficient for integers.
     shape=mix(mix(realistic,desert,is_desert,0,350),scifi,is_scifi,200,350)
+    shape = dune_field.select_shape(tree, inp.outputs, shape)
     h=math('MULTIPLY',shape,inp.outputs['Height'],x=400,y=350)
     # Elliptical radial falloff normalized separately by X and Y dimensions.
     sep=node('ShaderNodeSeparateXYZ','Radial coordinates',-1000,-1450); link(pos.outputs[0],sep.inputs[0])
@@ -5267,7 +5424,7 @@ import random
 from pathlib import Path
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
-from . import nodes_builder, materials, presets, landscape_masks, layer_materials, pbr_maps, mesh_detail, vegetation
+from . import adaptive_topology, dune_field, nodes_builder, materials, presets, landscape_masks, layer_materials, pbr_maps, mesh_detail, vegetation
 
 def modifier(obj):
     if not obj: return None
@@ -5310,7 +5467,7 @@ def ensure_uv_layer(obj) -> None:
 
 MASK_NAMES = (landscape_masks.GRASS, landscape_masks.LOWGROUND)
 LEGACY_MASKS = (nodes_builder.STONE_GROUP, *landscape_masks.GROUPS)
-GENERATOR_VERSION = 22
+GENERATOR_VERSION = 23
 
 def ensure_scatter_groups(obj: bpy.types.Object) -> None:
     for name in MASK_NAMES:
@@ -5358,12 +5515,18 @@ def apply_recipe(obj, preset: str, reset_common: bool = True, *, keep_surface: b
     if not mod: raise ValueError('Select a Terrain Styles object first')
     style, values=presets.RECIPES[preset]
     available=nodes_builder.input_ids(mod.node_group)
+    if preset == dune_field.PRESET:
+        if dune_field.ENABLED not in available:
+            raise ValueError('Use Upgrade Terrain before choosing Dune Field')
+        # Match the original 10 m relief on a 200 m field without resizing existing terrain.
+        span = min(socket(mod, 'Size ' + axis).value for axis in 'XY')
+        values = {**values, 'Height': span * .05}
     if preset in materials.LANDFORM_SURFACES and 'Thermal Steps' not in available:
         raise ValueError('Upgrade this terrain for heightmaps and erosion first')
     old=socket(mod,'Material').value
     mat = old if keep_surface else None
     if mat is None:
-        mat=materials.create_material(style, preset=preset)
+        mat=materials.create_material(style, preset='DUNES' if preset == dune_field.PRESET else preset)
         remap=next((n for n in mat.node_tree.nodes if n.bl_idname=='ShaderNodeMapRange' and n.label=='Height range in metres'),None)
         if remap:
             remap.inputs['From Min'].default_value,remap.inputs['From Max'].default_value=presets.BAND_RANGES[preset]
@@ -5378,6 +5541,8 @@ def apply_recipe(obj, preset: str, reset_common: bool = True, *, keep_surface: b
         if k in available: set_input(mod,k,v)
     for k,v in values.items():
         if k in available: set_input(mod,k,v)
+    if dune_field.ENABLED in available:
+        set_input(mod, dune_field.ENABLED, preset == dune_field.PRESET)
     set_input(mod,'Style Index',presets.STYLE_INDEX[style])
     obj.active_material=mat
     set_input(mod,'Material',mat)
@@ -5391,6 +5556,12 @@ def apply_recipe(obj, preset: str, reset_common: bool = True, *, keep_surface: b
 
 class TSG_OT_generate(bpy.types.Operator):
     bl_idname='mesh.tsg_generate'; bl_label='Generate Terrain'; bl_description='Create a procedural Geometry Nodes terrain'; bl_options={'REGISTER','UNDO'}
+    dunes: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
     def execute(self, context):
         obj=None; group=None
         try:
@@ -5400,7 +5571,13 @@ class TSG_OT_generate(bpy.types.Operator):
             obj.select_set(True); context.view_layer.objects.active=obj
             ensure_scatter_groups(obj)
             group=nodes_builder.create_group(); group['tsg_generator']=True; group['tsg_version']=GENERATOR_VERSION; mod=obj.modifiers.new('Terrain Geometry','NODES'); mod.node_group=group
-            apply_recipe(obj, presets.DEFAULT['REALISTIC'])
+            if self.dunes:
+                obj.name = 'Dune Field'
+                for axis in 'XY':
+                    set_input(mod, 'Size ' + axis, dune_field.SIZE)
+                    set_input(mod, 'Vertices ' + axis, dune_field.RESOLUTION)
+                set_input(mod, adaptive_topology.ON, False)
+            apply_recipe(obj, dune_field.PRESET if self.dunes else presets.DEFAULT['REALISTIC'])
             vegetation.initialize(context, obj)
             self.report({'INFO'},'Procedural terrain created'); return {'FINISHED'}
         except Exception as exc:
@@ -5438,7 +5615,9 @@ class TSG_OT_reset(bpy.types.Operator):
     def poll(cls,context): return modifier(context.active_object) is not None
     def execute(self,context):
         try:
-            obj=context.active_object; apply_recipe(obj,presets.DEFAULT.get(obj.get('tsg_style'),'MOUNTAINS'))
+            obj = context.active_object
+            default = presets.DEFAULT.get(obj.get('tsg_style'), 'MOUNTAINS')
+            apply_recipe(obj, dune_field.PRESET if obj.get('tsg_preset') == dune_field.PRESET else default)
             self.report({'INFO'},'Style defaults restored; dimensions retained'); return {'FINISHED'}
         except Exception as exc: self.report({'ERROR'},str(exc)); return {'CANCELLED'}
 
@@ -5448,7 +5627,11 @@ class TSG_OT_random_seed(bpy.types.Operator):
     def poll(cls,context): return modifier(context.active_object) is not None
     def execute(self,context):
         try:
-            obj=context.active_object; set_input(modifier(obj),'Seed',float(random.randrange(-9999,10000)))
+            obj = context.active_object
+            if obj.get('tsg_preset') == dune_field.PRESET:
+                set_input(modifier(obj), dune_field.PREFIX + 'Seed', random.randrange(10001))
+            else:
+                set_input(modifier(obj), 'Seed', float(random.randrange(-9999,10000)))
             obj.update_tag(refresh={'OBJECT','DATA'}); return {'FINISHED'}
         except Exception as exc: self.report({'ERROR'},str(exc)); return {'CANCELLED'}
 
@@ -6451,6 +6634,7 @@ class TSG_OT_import_pbr(bpy.types.Operator, ImportHelper):
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Style recipes. Dimensions are deliberately omitted, so edits are retained."""
 from math import radians
+from . import dune_field
 
 STYLES = [('REALISTIC', 'Realistic', 'Mountains, valleys and elevation bands'),
           ('DESERT', 'Desert', 'Dunes and mesas'),
@@ -6459,11 +6643,14 @@ PRESETS = [('MOUNTAINS', 'Mountains', ''), ('HILLS', 'Hills', ''),
            ('ISLANDS', 'Islands', ''), ('MESAS', 'Mesas', ''),
            ('ALPINE_SCREE', 'Alpine Scree', 'Broken alpine ridges and talus fans'),
            ('OCHRE_BADLANDS', 'Ochre Badlands', 'Weathered ochre terraces and pale deposits'),
-           ('BASALT_COAST', 'Basalt Coast', 'Dark stepped sea cliffs and shingle banks')]
+           ('BASALT_COAST', 'Basalt Coast', 'Dark stepped sea cliffs and shingle banks'),
+           (dune_field.PRESET, 'Dune Field', 'Wind-shaped sand dunes with editable crests and ripples')]
 PRESET_LABELS = {key: label for key, label, _ in PRESETS}
 STYLE_INDEX = {'REALISTIC': 0, 'DESERT': 1, 'SCIFI': 2}
 DEFAULT = {'REALISTIC': 'MOUNTAINS', 'DESERT': 'DUNES', 'SCIFI': 'PLATEAUS'}
 RECIPES = {
+    dune_field.PRESET: ('DESERT', {**dune_field.DEFAULTS, 'Seed': 0., 'Scale': .12,
+        'Island': 0., 'Smooth': 0., 'Erosion Detail': 0., 'Clamp Min': -1000., 'Clamp Max': 1000.}),
     'MOUNTAINS': ('REALISTIC', {'Scale': .12, 'Height': 11., 'Detail': 5., 'Ridges': .65, 'Island': .12, 'Erosion Detail': .24, 'Terraces': 0., 'Style Intensity': .65}),
     'HILLS': ('REALISTIC', {'Scale': .09, 'Height': 3.5, 'Detail': 3., 'Ridges': .12, 'Island': 0., 'Erosion Detail': .08, 'Terraces': 0., 'Style Intensity': .3}),
     'ISLANDS': ('REALISTIC', {'Scale': .11, 'Height': 6., 'Detail': 4., 'Ridges': .4, 'Island': 1., 'Erosion Detail': .18, 'Terraces': 0., 'Style Intensity': .55, 'Show Water': True, 'Water Level': .18}),
@@ -6489,7 +6676,8 @@ COMMON = {'Detail': 4., 'Roughness': .52, 'Lacunarity': 2., 'Seed': 1., 'Offset'
           'Stone Band Width': 2., 'Stone Band Fade': .6, 'Dune Realism': 0., 'Dune Bend': 1.8, 'Dune Asymmetry': .64, 'Dune Sharpness': 1.1}
 
 # These are local-height ranges for the initial color palette, not geometry limits.
-BAND_RANGES = {'MOUNTAINS': (0., 4.6), 'HILLS': (-.6, 1.1), 'ISLANDS': (-.2, 1.5),
+BAND_RANGES = {dune_field.PRESET: (-5., 5.),
+               'MOUNTAINS': (0., 4.6), 'HILLS': (-.6, 1.1), 'ISLANDS': (-.2, 1.5),
                'DUNES': (-2.5, 3.), 'MESAS': (-3., 3.5),
                'PLATEAUS': (-1.8, 1.4), 'CRATERS': (-3., 3.5),
                'ALPINE_SCREE': (.8, 6.5), 'OCHRE_BADLANDS': (-3., 4.),
@@ -7144,8 +7332,32 @@ class Planes:
 """Viewport panel directly exposes modifier inputs."""
 import bpy
 from . import adaptive_topology as topo
-from . import presets
+from . import presets, dune_field
 from . import vegetation, mesh_detail, custom_materials, operators, nodes_builder, landscape_masks, layer_materials, road_tools, outcrop, paint_tools, paint_masks, asset_scatter
+
+
+def draw_dune_controls(layout, mod, *, standalone=False):
+    """Also expose the original inputs on Dune Field 1.0.0 objects."""
+    ids = nodes_builder.input_ids(mod.node_group)
+    sections = [
+        ('Dune Field', ('Scale', 'Seed', 'Direction', 'Stretch', 'Bend', 'Crest Smoothness', 'Variation')),
+        ('Fine Geometry', ('Ripples', 'Ripple Scale', 'Surface Detail')),
+    ]
+    if standalone:
+        sections.insert(0, ('Terrain', ('Size', 'Resolution', 'Height')))
+    for title, names in sections:
+        head, body = layout.panel('tsg_dunes_' + names[0], default_closed=False)
+        head.label(text=title)
+        if body is None:
+            continue
+        for name in names:
+            key = name
+            if not standalone:
+                key = 'Wind Direction' if name == 'Direction' else dune_field.PREFIX + name
+            if key in ids:
+                body.prop(getattr(mod.properties.inputs, ids[key]), 'value', text=name)
+        if title == 'Fine Geometry':
+            body.label(text='Ripples need a dense grid', icon='INFO')
 
 
 class TSG_PT_panel(bpy.types.Panel):
@@ -7181,10 +7393,15 @@ class TSG_PT_panel(bpy.types.Panel):
                 layout.operator('object.tsg_return_generator', icon='LOOP_BACK')
             return
         if not mod:
+            if obj:
+                for candidate in obj.modifiers:
+                    if candidate.type == 'NODES' and candidate.node_group and candidate.node_group.get('dune_field'):
+                        draw_dune_controls(layout, candidate, standalone=True)
+                        break
             return
         layout.label(text=obj.name, icon='OBJECT_DATA')
         if operators.TSG_OT_upgrade.poll(context):
-            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Grass & LowGround', icon='FILE_REFRESH')
+            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Dune Field', icon='FILE_REFRESH')
         preview = vegetation.preview_name(mod)
         if preview:
             title = preview.removeprefix('GeoScatter_')
@@ -7200,6 +7417,9 @@ class TSG_PT_panel(bpy.types.Panel):
         for title,names in [('Shape',('Size X','Size Y','Vertices X','Vertices Y','Height','Offset')),
                             ('Noise',('Seed','Scale','Detail','Roughness','Lacunarity','Warp','Wind Direction','Ridges')),
                             ('Adjustments',('Island','Coast Irregularity','Terraces','Terrace Step','Erosion Detail','Smooth','Clamp Min','Clamp Max'))]:
+            if title == 'Noise' and dune_field.ENABLED in ids and operators.socket(mod, dune_field.ENABLED).value:
+                draw_dune_controls(layout, mod)
+                continue
             head, box = layout.panel('tsg_shape_' + names[0], default_closed=title != 'Shape')
             head.label(text=title)
             if box is None:
@@ -7311,7 +7531,9 @@ class TSG_PT_water(bpy.types.Panel):
                     box.prop(shader.inputs['Base Color'],'default_value',text='Color')
                     box.prop(shader.inputs['Roughness'],'default_value',text='Roughness')
 
-def menu_func(self,context): self.layout.operator('mesh.tsg_generate',text='Terrain Styles',icon='MESH_GRID')
+def menu_func(self, context):
+    self.layout.operator('mesh.tsg_generate', text='Terrain Styles', icon='MESH_GRID')
+    self.layout.operator('mesh.tsg_generate', text='Dune Field', icon='MESH_GRID').dunes = True
 
 def material_slot(layout, obj, key, title):
     row = layout.row(align=True)
@@ -7661,7 +7883,7 @@ class TSG_PT_scatter_masks(bpy.types.Panel):
         mod = operators.modifier(obj)
         updated = 'Grass Soft Rock' in nodes_builder.input_ids(mod.node_group)
         if not updated:
-            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Grass & LowGround', icon='FILE_REFRESH')
+            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Dune Field', icon='FILE_REFRESH')
         if not vegetation.ready(mod):
             return
         current = vegetation.preview_name(mod)
