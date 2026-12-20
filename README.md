@@ -65,11 +65,15 @@ Combine height, slope, noise and painted masks to control where each material ap
 
 ### Wet Shoreline
 
-| Dry sand | Wet sand |
-| :--- | :--- |
-| ![Pale sand at the edge of turquoise water.](images/shoreline-dry.png) | ![The same beach with darker sand and a narrow strip of reflected light.](images/shoreline-wet.png) |
+Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Width** and **Softness** to control how far the moisture spreads and how gradually it fades. Use **Edge Variation** and **Patch Size** to break up the edge. [Wet Shoreline guide](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#wet-shoreline)
 
-Turn on **Show Water** and enable **Water → Wet Shoreline**. Raise the water level and the damp sand follows the new shoreline. Adjust **Wet Width** and **Softness** for the fade, then vary **Patch Size** and **Edge Variation** to break up the edge. [Wet Shoreline guide](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#wet-shoreline)
+**Wet Shoreline off**
+
+![Pale sand meets turquoise water with Wet Shoreline disabled in Blender’s Water panel.](images/shoreline-dry.png)
+
+**Wet Shoreline on**
+
+![The same shoreline with a darker, uneven band of damp sand fading inland and the Wet Shoreline controls visible.](images/shoreline-wet.png)
 
 ## Detail on steep slopes
 
