@@ -1,4 +1,5 @@
 """Synchronize release metadata and build the installable Blender extension."""
+from html import escape
 from pathlib import Path
 import re
 import subprocess
@@ -34,12 +35,31 @@ def next_version(current, previous, already_tagged):
     return f"{major}.{minor}.{patch + 1}"
 
 
-def update_line(path, pattern, replacement):
+def update_text(path, pattern, replacement):
     text = path.read_bytes().decode("utf-8")
-    updated, count = re.subn(pattern, replacement, text, flags=re.MULTILINE)
+    updated, count = re.subn(pattern, lambda _: replacement, text, flags=re.MULTILINE)
     if count != 1:
-        raise ValueError(f"Expected exactly one version line in {path}")
+        raise ValueError(f"Expected exactly one matching section in {path}")
     path.write_bytes(updated.encode("utf-8"))
+
+
+def release_highlights(base, tag):
+    """Prefer artist-facing release notes over add-on commit subjects."""
+    history = git("log", "--no-merges", "-z", "--format=%B",
+                  f"{base}..HEAD" if base else "HEAD", "--", ADDON.name)
+    highlights = []
+    for message in history.split("\0"):
+        subject = message.partition("\n")[0].strip()
+        if not subject or subject == f"Release {tag}":
+            continue
+        notes = re.findall(r"^Release-note:[ \t]*(.+)$", message, re.MULTILINE | re.IGNORECASE)
+        for note in notes or [subject]:
+            note = note.strip()
+            if note and note not in highlights:
+                highlights.append(note)
+    if not highlights:
+        highlights.append("No add-on changes were listed for this release.")
+    return [f"- {escape(line, quote=False)}" for line in highlights]
 
 
 def prepare(output):
@@ -50,9 +70,9 @@ def prepare(output):
     current = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["version"]
     version = next_version(current, previous[1:], retry)
     tag = f"v{version}"
-    update_line(MANIFEST, r'^version = "[^"]+"', f'version = "{version}"')
-    update_line(ROOT / "README.md", r"^- Current version: [0-9.]+", f"- Current version: {version}")
-    update_line(ADDON / "README.md", r"^# Terrain Styles Generator Pro [0-9.]+",
+    update_text(MANIFEST, r'^version = "[^"]+"', f'version = "{version}"')
+    update_text(ROOT / "README.md", r"^- Current version: [0-9.]+", f"- Current version: {version}")
+    update_text(ADDON / "README.md", r"^# Terrain Styles Generator Pro [0-9.]+",
                 f"# Terrain Styles Generator Pro {version}")
 
     sources = [MANIFEST, *sorted(ADDON.glob("*.py"))]
@@ -68,12 +88,19 @@ def prepare(output):
         for path in [*sources, ADDON / "LICENSE.txt", ADDON / "README.md", snapshot]:
             archive.write(path, path.name)
 
-    # Rebuild the same release notes when resuming after a successful tag push.
+    # On a retry, compare with the tag before this one and skip the bot commit.
     base = next((t for t in tags if t != tag), None)
-    commits = git("log", "--no-merges", "--format=- %s (%h)", f"{base}..HEAD" if base else "HEAD")
+    highlights = release_highlights(base, tag)
+    heading = f"## What’s new in {version}"
+    url = f"https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/{tag}"
+    start = "<!-- release-highlights:start -->"
+    end = "<!-- release-highlights:end -->"
+    section = "\n".join([start, heading, "", *highlights[:5], "",
+                         f"[Full release notes]({url})", end])
+    update_text(ROOT / "README.md", rf"^{start}[\s\S]*?{end}$", section)
     notes = (f"Install `Terrain_Styles_{version}_EN.zip` in Blender 5.3 using "
              "**Preferences → Add-ons → Install from Disk**.\n\n"
-             f"## Changes\n\n{commits}\n")
+             f"{heading}\n\n" + "\n".join(highlights) + "\n")
     (output / "notes.md").write_text(notes, encoding="utf-8")
     print(version)
 

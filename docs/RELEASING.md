@@ -9,6 +9,19 @@ Push extension changes to `main` or merge them there. The **Release Blender exte
 - To retry, open **Actions → Release Blender extension → Run workflow** and select **main**. A run on an already tagged commit reuses the tag and checks for the asset. A manual run on an untagged commit can publish a new version.
 - Download the ZIP named `Terrain_Styles_X.Y.Z_EN.zip` from **Releases**. The GitHub source archives include repository files and are unsuitable for Blender installation.
 
+## What’s new
+
+Include a short English summary of each user-visible change in the add-on commit body. Start each summary on a new line with `Release-note:`. For example, a commit that simplifies the Noise panel could include the following lines.
+
+```text
+Release-note: **Noise** now shows only the eight terrain controls shared across presets.
+Release-note: Existing scenes retain their dune settings in Geometry Nodes.
+```
+
+The release script reads add-on commits since the previous version tag. It uses the subject of any commit without a release note. Keep these summaries in the final commit message when squash merging.
+
+The repository README shows up to five distinct highlights, newest first. The full list appears in GitHub Releases. Each version replaces only the text between the `release-highlights` markers. Keep both markers in the README. Changes to the repository README and images alone do not trigger a new version.
+
 ## Local validation
 
 Use a clean checkout and Python 3.13 with `bpy==5.3.1` installed. The preparation step updates versioned files locally. Run the following in Bash from the repository root.

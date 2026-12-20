@@ -13,6 +13,15 @@
 
 Shape a mountain range, draw a road through a valley, or raise the water until the peaks become islands. **Terrain Generator PRO** uses Blender’s Geometry Nodes to keep the landscape editable as you refine its shape, layer materials and place vegetation.
 
+<!-- release-highlights:start -->
+## What’s new in 2.31.5
+
+- **Simpler Noise controls.** The panel now shows eight controls for shaping the terrain, from Seed and Scale to Wind Direction and Ridges.
+- **Existing terrain keeps its shape.** Style Intensity and the four dune settings are hidden in the panel. Their values remain in Geometry Nodes.
+
+[View release](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.31.5)
+<!-- release-highlights:end -->
+
 ## Quick start
 
 1. Download `Terrain_Styles_*_EN.zip` from the **Assets** section of the [latest release](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest). Keep the ZIP intact.
