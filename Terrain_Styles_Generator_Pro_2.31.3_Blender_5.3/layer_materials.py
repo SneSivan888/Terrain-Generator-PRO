@@ -59,34 +59,34 @@ def _outcrop_axis_size(axis: int, key: str = 'outcrop'):
 
 
 class TSG_PG_landscape(bpy.types.PropertyGroup):
-    fill_rock: BoolProperty(name='Souvislý podklad Rock', default=False, update=custom_materials._controls_updated,
-        description='První zapnutý materiál Rock pokryje skalní oblast bez vlastní masky a s plnou silou. Další vrstvy se míchají jako dřív')
-    mesh_mode: EnumProperty(name='Výstup', items=[
-        ('MESH', 'Mesh', 'Pevná geometrie bez modifikátorů. Reliéf zůstane v materiálu'),
-        ('RELIEF', 'Mesh + Displacement', 'Cycles zapíše výsledný displacement do vrcholů kopie'),
-        ('ADAPTIVE', 'Mesh + Adaptive', 'Zachová poslední aktivní adaptivní Subdivision na kopii')], default='MESH')
-    mesh_levels: IntProperty(name='Dělení pro mesh', min=0, max=3, default=0,
-        description='Každá úroveň rozdělí čtyřúhelníky na čtyři. Při vysokém rozlišení roste spotřeba RAM')
-    mesh_hide_source: BoolProperty(name='Skrýt původní terén', default=True,
-        description='Skryje originál ve viewportu a renderu, aby se povrchy nepřekrývaly')
-    lowground_height: FloatProperty(name='Plné pokrytí do (m)', default=0., soft_min=-10., soft_max=10.,
-        description='Místní výška terénu, od které začíná ústup materiálu do kopce', update=custom_materials._controls_updated)
-    lowground_fade: FloatProperty(name='Přechod do kopců (m)', default=.8, min=.001, soft_max=5.,
-        description='Výškový rozdíl od plné síly po nulové pokrytí', update=custom_materials._controls_updated)
-    lowground_slope: FloatProperty(name='Plná síla do sklonu', subtype='ANGLE', default=radians(15),
+    fill_rock: BoolProperty(name='Continuous Rock Base', default=False, update=custom_materials._controls_updated,
+        description='The first enabled Rock material covers the rock region at full strength without its own mask. Subsequent layers blend as usual')
+    mesh_mode: EnumProperty(name='Output', items=[
+        ('MESH', 'Mesh', 'Static mesh without modifiers. Relief stays in the material'),
+        ('RELIEF', 'Mesh + Displacement', 'Cycles bakes the final displacement into the copy’s vertices'),
+        ('ADAPTIVE', 'Mesh + Adaptive', 'Keep the last active adaptive subdivision modifier on the copy')], default='MESH')
+    mesh_levels: IntProperty(name='Mesh Subdivisions', min=0, max=3, default=0,
+        description='Each level splits each quad into four. High resolutions require more RAM')
+    mesh_hide_source: BoolProperty(name='Hide Original Terrain', default=True,
+        description='Hide the original in the viewport and renders to prevent overlapping surfaces')
+    lowground_height: FloatProperty(name='Full Coverage Up To (m)', default=0., soft_min=-10., soft_max=10.,
+        description='Local terrain height where the material starts fading uphill', update=custom_materials._controls_updated)
+    lowground_fade: FloatProperty(name='Uphill Fade (m)', default=.8, min=.001, soft_max=5.,
+        description='Height difference between full and zero coverage', update=custom_materials._controls_updated)
+    lowground_slope: FloatProperty(name='Full Strength Up to Slope', subtype='ANGLE', default=radians(15),
         min=0., max=radians(89.), update=custom_materials._controls_updated)
-    lowground_slope_fade: FloatProperty(name='Přechod na svahu', subtype='ANGLE', default=radians(15),
+    lowground_slope_fade: FloatProperty(name='Slope Fade', subtype='ANGLE', default=radians(15),
         min=radians(.1), max=radians(90), update=custom_materials._controls_updated)
-    fill_ground: BoolProperty(name='Souvislý podklad', default=True, update=custom_materials._controls_updated,
-        description='První celoplošný materiál nížin vyplní mezery mezi oblastmi, pokud není zvolen Ground')
-    surface_method: EnumProperty(name='Režim povrchu v Cycles', items=[
+    fill_ground: BoolProperty(name='Continuous Base', default=True, update=custom_materials._controls_updated,
+        description='The first full-coverage lowland material fills gaps between regions when Ground is unset')
+    surface_method: EnumProperty(name='Cycles Surface Mode', items=[
         ('BUMP', 'Bump Only', ''), ('DISPLACEMENT', 'Displacement Only', ''),
         ('BOTH', 'Displacement and Bump', '')], default='BUMP',
-        description='Společný režim pro všechny oblasti terénu')
+        description='Shared mode for all terrain regions')
     preview_zone: EnumProperty(items=custom_materials.ZONE_ITEMS, default='global')
     layers: bpy.props.CollectionProperty(type=custom_materials.TSG_Custom_MaterialLayer)
     active_index: IntProperty(default=0, min=0, update=custom_materials._controls_updated)
-    preview_mask: BoolProperty(name='Náhled masky', description='Ukázat pokrytí v materiálu i renderu před Rock Outcrop',
+    preview_mask: BoolProperty(name='Mask Preview', description='Show coverage in the material and render before applying Rock Outcrop',
                                update=custom_materials._controls_updated)
     paint_resolution: IntProperty(name='Paint grid (long side)', default=161, min=9, max=257,
         description='Number of brush samples along the long side when creating the paint guide')

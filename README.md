@@ -24,11 +24,15 @@ An advanced terrain creation toolkit designed for 3D artists, environment design
 ![Terrain Generator PRO](images/terrain2.png)
 ![Terrain Generator PRO](images/terrain3.png)
 
+## Installation
+
+Download the `Terrain_Styles_*_EN.zip` asset from the [latest release](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest). In Blender 5.3 choose **Preferences → Add-ons → Install from Disk** and select that ZIP.
+
 ## Technical Information
 
 - Blender: 5.3
 - Language: Python
-- Current version: 2.31.3
+- Current version: 2.31.5
 - Developer: Ivan Sanek
 
 Designed to streamline the creation of highly detailed, photorealistic natural environments.

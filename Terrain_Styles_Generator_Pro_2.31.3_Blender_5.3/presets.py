@@ -6,12 +6,11 @@ STYLES = [('REALISTIC', 'Realistic', 'Mountains, valleys and elevation bands'),
           ('DESERT', 'Desert', 'Dunes and mesas'),
           ('SCIFI', 'Sci-fi', 'Terraces, craters and luminous lines')]
 PRESETS = [('MOUNTAINS', 'Mountains', ''), ('HILLS', 'Hills', ''),
-           ('ISLANDS', 'Islands', ''), ('DUNES', 'Dunes', ''),
-           ('MESAS', 'Mesas', ''), ('PLATEAUS', 'Plateaus', ''),
-           ('CRATERS', 'Craters', ''),
+           ('ISLANDS', 'Islands', ''), ('MESAS', 'Mesas', ''),
            ('ALPINE_SCREE', 'Alpine Scree', 'Broken alpine ridges and talus fans'),
            ('OCHRE_BADLANDS', 'Ochre Badlands', 'Weathered ochre terraces and pale deposits'),
            ('BASALT_COAST', 'Basalt Coast', 'Dark stepped sea cliffs and shingle banks')]
+PRESET_LABELS = {key: label for key, label, _ in PRESETS}
 STYLE_INDEX = {'REALISTIC': 0, 'DESERT': 1, 'SCIFI': 2}
 DEFAULT = {'REALISTIC': 'MOUNTAINS', 'DESERT': 'DUNES', 'SCIFI': 'PLATEAUS'}
 RECIPES = {

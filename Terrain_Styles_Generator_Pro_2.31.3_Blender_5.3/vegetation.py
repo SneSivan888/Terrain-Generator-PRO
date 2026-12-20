@@ -127,17 +127,17 @@ class TSG_OT_vegetation(bpy.types.Operator):
     bl_label = 'Geo-Scatter • Vegetation'
     bl_options = {'REGISTER', 'UNDO'}
     action: EnumProperty(items=[
-        ('FIT', 'Přizpůsobit terénu', 'Přepočítá hranici a přechod podle výšek krajiny'),
-        ('COPY', 'Převzít z LowGround', 'Jednorázově zkopíruje výšku, sklon a případný šum vybrané vrstvy LowGround'),
-        ('GRASS', 'Grass', 'Zobrazení skutečných vah Grass ve viewportu'),
-        ('LOWGROUND', 'LowGround', 'Zobrazení skutečných vah LowGround ve viewportu'),
-        ('END', 'End Mask Preview', 'Vrátit původní materiál'),
-        ('TOPOLOGY', 'Preview Topology', 'Zobrazit zahuštění svahů')])
+        ('FIT', 'Fit to Terrain', 'Recalculate the boundary and transition from terrain heights'),
+        ('COPY', 'Copy from LowGround', 'Copy height, slope and optional noise from the selected LowGround layer once'),
+        ('GRASS', 'Grass', 'Show actual Grass weights in the viewport'),
+        ('LOWGROUND', 'LowGround', 'Show actual LowGround weights in the viewport'),
+        ('END', 'End Mask Preview', 'Restore Original Material'),
+        ('TOPOLOGY', 'Preview Topology', 'Show Slope Subdivision')])
 
     @classmethod
     def description(cls, context, props):
-        return {'TOPOLOGY': 'Zobrazit počet průchodů zahuštění na svazích', 'FIT': 'Přepočítat výšky pouze pro vegetaci', 'COPY': 'Převzít výšku, sklon a šum vybrané vrstvy LowGround'}.get(
-            props.action, 'Přepnout náhled vah ve viewportu')
+        return {'TOPOLOGY': 'Show the number of subdivision passes on slopes', 'FIT': 'Recalculate heights for vegetation only', 'COPY': 'Copy height, slope and noise from the selected LowGround layer'}.get(
+            props.action, 'Toggle weight preview in the viewport')
 
     @classmethod
     def poll(cls, context):
@@ -150,7 +150,7 @@ class TSG_OT_vegetation(bpy.types.Operator):
         mod = modifier(obj)
         if self.action in {'FIT', 'COPY'}:
             if not set_profile(context, obj, self.action):
-                self.report({'WARNING'}, 'Chybí výška terénu.')
+                self.report({'WARNING'}, 'Terrain height is missing.')
                 return {'CANCELLED'}
             return {'FINISHED'}
         name = masks.GRASS if self.action == 'GRASS' else masks.LOWGROUND
@@ -174,7 +174,7 @@ class TSG_OT_vegetation(bpy.types.Operator):
 
 class TSG_OT_vegetation_easing(bpy.types.Operator):
     bl_idname = 'object.tsg_vegetation_easing'
-    bl_label = 'Přechod masky'
+    bl_label = 'Mask Transition'
     bl_options = {'REGISTER','UNDO'}
     ease: EnumProperty(items=EASE_ITEMS)
 
@@ -191,7 +191,7 @@ class TSG_OT_vegetation_easing(bpy.types.Operator):
 
 class TSG_OT_grass_easing(bpy.types.Operator):
     bl_idname = 'object.tsg_grass_easing'
-    bl_label = 'Přechod šumu Grass'
+    bl_label = 'Grass Noise Transition'
     bl_options = {'REGISTER', 'UNDO'}
     ease: EnumProperty(items=EASE_ITEMS)
 
@@ -208,8 +208,8 @@ class TSG_OT_grass_easing(bpy.types.Operator):
 
 class TSG_OT_clean_vegetation_groups(bpy.types.Operator):
     bl_idname = 'object.tsg_clean_vegetation_groups'
-    bl_label = 'Ponechat jen Grass a LowGround'
-    bl_description = 'Odebere staré prázdné skupiny generátoru. Původní pojmenované atributy Geometry Nodes zůstanou dostupné'
+    bl_label = 'Keep Only Grass and LowGround'
+    bl_description = 'Remove old empty generator groups. Original Geometry Nodes named attributes remain available'
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -223,7 +223,7 @@ class TSG_OT_clean_vegetation_groups(bpy.types.Operator):
 
     def invoke(self, context, event):
         return context.window_manager.invoke_confirm(self, event,
-            message='Systémy používající staré vertex groups mohou vyžadovat nové přiřazení.')
+            message='Systems using the old vertex groups may need to be reassigned.')
 
     def execute(self, context):
         from .operators import LEGACY_MASKS

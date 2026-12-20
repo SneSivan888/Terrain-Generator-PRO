@@ -152,7 +152,7 @@ class TSG_OT_import_pbr(bpy.types.Operator, ImportHelper):
             target = obj.tsg_landscape
             key = self.layer
             if key == 'lowground' and not self.target_uid:
-                raise ValueError('Vyberte vrstvu LowGround.')
+                raise ValueError('Select a LowGround layer.')
             if self.target_uid:
                 stack = getattr(target, key + '_stack', None)
                 if stack is None:

@@ -45,15 +45,15 @@ def _add_inputs(tree, specs):
         if low is not None: s.min_value, s.max_value = low, high
         if name == adaptive_topology.ROUNDING:
             s.subtype = 'FACTOR'
-            s.description = 'Zaoblí zahuštěné svahy podle okolních výšek. Nula zachová původní geometrii'
+            s.description = 'Smooth subdivided slopes using neighboring heights. Zero preserves the original geometry'
         if name == adaptive_topology.SHADE:
-            s.description = 'Plynulé stínování terénu bez posunu vrcholů. Funguje i bez zahuštění'
+            s.description = 'Smooth terrain shading without moving vertices. Works without subdivision'
         if name in {'Grass Density', 'Vegetation Density', 'Grass Noise Strength', 'Vegetation Noise Strength'}:
             s.subtype = 'FACTOR'
         if name.endswith('Rock Reach'):
-            s.description = 'Kam až dosáhne vegetace. Kladná hodnota zasahuje do skály, záporná ponechá odstup'
+            s.description = 'Vegetation reach. Positive values extend into rock and negative values leave a gap'
         if name.endswith('Rock Fade'):
-            s.description = 'Šířka pásu, ve kterém hustota plynule klesne k nule'
+            s.description = 'Width of the band where density gradually drops to zero'
         if name == adaptive_topology.TARGET or name.endswith(('Rock Reach','Rock Fade')): s.subtype = 'DISTANCE'
         if name in {adaptive_topology.ANGLE, 'Wind Direction', 'UV Rotation Z', 'Outcrop Rotation', 'Talus Angle'} or name in landscape_masks.ANGLE_CONTROLS: s.subtype = 'ANGLE'
 
@@ -68,7 +68,7 @@ def upgraded_group(old):
                        and n.inputs['Name'].default_value == 'tsg_height' and n.label == 'tsg_height'), None)
         control = next((n for n in tree.nodes if n.type == 'GROUP_INPUT'), None)
         if not target or not control or not target.inputs['Geometry'].is_linked:
-            raise ValueError('Chybí vstup terénu nebo uzel tsg_height. Původní síť zůstala zachovaná.')
+            raise ValueError('Missing terrain input or tsg_height node. The original mesh is intact.')
         port = target.inputs['Geometry']
         existing = input_ids(tree)
         _add_inputs(tree, [spec for spec in adaptive_topology.SOCKETS if spec[0] not in existing])

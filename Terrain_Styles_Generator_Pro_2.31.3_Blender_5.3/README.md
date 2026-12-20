@@ -1,0 +1,73 @@
+# Terrain Styles Generator Pro 2.31.5
+
+Build procedural landscapes in Blender 5.3 with Geometry Nodes, layered materials, editable paths and scatter masks.
+
+## Install and create a landscape
+
+1. In Blender, open **Edit → Preferences → Add-ons**. Choose **Install from Disk** from the menu and select the extension ZIP. Enable Terrain Styles Generator Pro.
+2. Place the 3D cursor where the terrain should appear. In the 3D Viewport press **N** and open **Terrain**. Click **Generate Terrain** or use **Add → Mesh → Terrain Styles**. New terrain starts with Mountains.
+3. Select the terrain and open **Styles & Presets**. Choose Mountains, Hills, Islands, Mesas, Alpine Scree, Ochre Badlands or Basalt Coast from the dropdown. The preset applies immediately to the selected terrain. To vary the result, adjust **Noise → Seed**.
+4. Use **Material Preview** or **Rendered** shading to inspect the surface. Start at a low resolution and increase **Vertices X/Y** for the final result. Narrow riverbanks and beaches need enough vertices to capture their shape.
+
+Save a copy before upgrading an older terrain. **Upgrade Terrain** rebuilds the node group and retains matching inputs. Changes to generation algorithms can change the shape.
+
+## Shape and heightmaps
+
+Adjust the terrain dimensions, noise frequency, detail and seed before adding small features. Use ridges, valleys, terraces and warp to break up regular shapes. Thermal erosion redistributes material on steep slopes. Increasing the number of steps adds computation time.
+
+Use **Generate Heightmap** to create a height image. Choose a non-color image for height data. Set the zero level and influence, then decide whether the map replaces the base elevation. **Export Heightmap PNG** exports the map. Use **Export Final Terrain** when you need the evaluated terrain instead.
+
+For steep slopes, use the subdivision preview to inspect where extra geometry is needed. Blue indicates the original mesh, turquoise through yellow represent one to three passes, and red through purple represent four or five. A pass that exceeds the vertex budget is skipped. Smoothing changes the shape of the refined slopes. Smooth shading changes only the shading.
+
+## Roads, outcrops and water
+
+Draw a curve over the visible surface or select an existing Bézier, NURBS or Poly curve. Edit its control points to change the route. Adjust the road width, shoulders and falloff, then blend the two road materials. Set **Road Clearance** to keep scattered vegetation away from the surface.
+
+Use a rock outcrop to add a formation to existing terrain. Adjust the wall, base and summit materials independently. For a ridge, draw a curve to guide its shape. Set the water level before tuning beach width, seabed depth and shoreline transitions. The water material and the terrain below it are separate.
+
+## Custom materials
+
+Select a region, add a layer and choose a node material. Later layers cover earlier layers. Use **Solo** to inspect one material across the region, or **Mask Preview** to inspect its coverage. Exit preview and click **Apply Materials** after editing. Manual changes to generated shaders can be lost when layers are rebuilt.
+
+- **Continuous Rock Base** uses the first enabled Rock material at full strength without its own mask. Later layers retain their masks. With a start angle of 30° and a 10° transition, dry slopes reach full rock coverage at 40°.
+- **LowGround** controls valley floors. Use **Fit to Terrain**, then adjust **Full Coverage Up To**, **Uphill Fade** and the slope limit. Select **Entire Surface** for a continuous layer within a region.
+- Choose height, slope, noise, an attribute or vertex group, distance from an object, or an image channel as the layer mask. Use **Intersect**, **Subtract** or **Union** to combine it with a terrain mask. Check **From**, **To** and **Invert Mask** if coverage looks reversed.
+- For steep rock faces, try triplanar projection with tileable textures. Larger texture coordinate multipliers make patterns smaller. Keep original mapping for shaders that require specific UVs or attributes.
+
+## Save and reuse material presets
+
+1. Apply the materials, open **Material Presets** and choose **Save as New**. Enter a unique name of up to 70 characters without slashes.
+2. Select another generated terrain. Choose **Select Set**, pick the saved name and choose **Entire Set** or one region. Disable **Include Region Boundaries** to retain the target height and slope thresholds.
+3. Click **Apply Preset**. Use **Ctrl+Z** to undo scene changes. If a distance mask cannot find its center by object name, select the center again.
+
+Saving and overwriting always store the whole set, including layer order, materials, masks and relief settings. Loading an entire set also replaces empty regions and shared mapping. Loading one region preserves the target’s shared mapping. Rock includes scree, Beach includes the seabed, Lowlands includes Ground and Runoff, and Road includes both surfaces and their blend.
+
+Presets leave the terrain shape, seed, resolution, curves, paint data, water level, scatter settings and subdivision modifier unchanged. Enable water and outcrops separately. Temporary previews and Solo are excluded.
+
+**Open Folder** opens Blender’s user data directory under `datafiles/terrain_styles/material_presets`. Back up the `.tsg.blend` files there. Removing a set moves it to **Archive**. File operations cannot be undone with scene undo. Save edited images and pack textures before saving a portable set. External images must remain at their original absolute paths.
+
+### Apply a preset to another mesh
+
+Select a mesh in Object Mode and open **Terrain → Material Presets • Mesh**. Choose a set and click **Apply to Selected Mesh**. Repeat after changing parameters. The **TSG • Mesh Materials** modifier preserves the original slots. Each application builds a new copy. Edit its **Set Material** node if needed.
+
+- **Auto Landscape** uses local Z and face slope. A dense mesh gives smoother boundaries. The virtual water level defines a beach band without creating water. Roads, painted areas, outcrops and runoff are excluded.
+- **Single Region** applies the first active layer across the object and retains later masks. Legacy A/B pairs use a simplified blend.
+- **Single Material** lets you select an individual source material without regional masks.
+
+## Painted layers and vegetation
+
+Use **Edit Painted Mask** to paint weights on the guide, then **Back to Terrain** to inspect the result. Use **Add Asset Scatter** and **Set Scatter Mask** to distribute models. In a custom Geometry Nodes setup, read a float mask with **Named Attribute**, multiply it by the density of **Distribute Points on Faces** and connect the points to **Instance on Points**.
+
+Preview Grass and LowGround weights separately. **Copy from LowGround** copies the selected layer’s height, slope and noise settings once. Later vegetation changes are independent of texture masks. Positive **Rock Overlap** extends vegetation into rock. Negative values leave a gap. Adjust the fade width, noise and waterline clearance to soften edges. Check existing scatter assignments before removing old vertex groups.
+
+## Surface detail and mesh conversion
+
+Bump affects shading. For geometric relief, use Cycles and connect a displacement source. Choose the original shader, a height image or procedural noise. **Relief Limit (%)** uses the shorter tile dimension before the global multiplier. The default is 5%. Zero disables the limit.
+
+Adaptive subdivision settings affect the whole Cycles scene. Try 2–4 px for detailed rocks. Values below 1 px can increase memory use sharply.
+
+Exit mask preview and apply pending materials before using **Convert Terrain to Mesh**. Choose whether to keep relief in the material, bake displacement into vertices or retain adaptive subdivision. Each extra quad subdivision level quadruples the face count. Hide the original to avoid overlapping surfaces. **Back to Generator** hides the copy and restores the editable terrain.
+
+## Source and license
+
+See [Source Code](Source_Code.md) for the complete extension source and [LICENSE.txt](LICENSE.txt) for GPL-3.0-or-later. The terrain, erosion, water and wind effects are procedural approximations.

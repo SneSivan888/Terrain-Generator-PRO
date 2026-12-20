@@ -138,7 +138,7 @@ class TSG_OT_generate(bpy.types.Operator):
             obj.select_set(True); context.view_layer.objects.active=obj
             ensure_scatter_groups(obj)
             group=nodes_builder.create_group(); group['tsg_generator']=True; group['tsg_version']=GENERATOR_VERSION; mod=obj.modifiers.new('Terrain Geometry','NODES'); mod.node_group=group
-            apply_recipe(obj,presets.DEFAULT[context.scene.tsg_style])
+            apply_recipe(obj, presets.DEFAULT['REALISTIC'])
             vegetation.initialize(context, obj)
             self.report({'INFO'},'Procedural terrain created'); return {'FINISHED'}
         except Exception as exc:
@@ -164,9 +164,8 @@ class TSG_OT_preset(bpy.types.Operator):
     def poll(cls,context): return modifier(context.active_object) is not None
     def execute(self,context):
         try:
-            preset = self.choice if self.properties.is_property_set('choice') else context.scene.tsg_preset
-            apply_recipe(context.active_object, preset, keep_surface=context.active_object.tsg_landscape.keep_preset_surface)
-            context.scene.tsg_preset = preset
+            obj = context.active_object
+            apply_recipe(obj, self.choice, keep_surface=obj.tsg_landscape.keep_preset_surface)
             self.report({'INFO'}, 'Terrain preset applied')
             return {'FINISHED'}
         except Exception as exc: self.report({'ERROR'},str(exc)); return {'CANCELLED'}
@@ -337,7 +336,7 @@ def rebuild_layers(context, *, mix=None):
                for zone, _, layer in custom_materials.all_layers(settings) if layer.material):
             from . import triplanar
             if not triplanar.ensure_surface_frame(modifier(obj).node_group):
-                notices.add('Upravený generátor neukládá souřadnice povrchu. Triplanar používá souřadnice objektu')
+                notices.add('The modified generator does not store surface coordinates. Triplanar mapping uses object coordinates')
     except Exception:
         layer_materials.discard_composite(composite)
         raise

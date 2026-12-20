@@ -2,34 +2,14 @@
 """Viewport panel directly exposes modifier inputs."""
 import bpy
 from . import adaptive_topology as topo
-import bpy.utils.previews
-from pathlib import Path
+from . import presets
 from . import vegetation, mesh_detail, custom_materials, operators, nodes_builder, landscape_masks, layer_materials, road_tools, outcrop, paint_tools, paint_masks, asset_scatter
 
-_previews = None
-PREVIEW_PRESETS = (('ALPINE_SCREE', 'Alpine Scree'), ('OCHRE_BADLANDS', 'Badlands'), ('BASALT_COAST', 'Basalt Coast'))
-
-
-def preset_icon(key: str) -> int:
-    global _previews
-    if _previews is None:
-        _previews = bpy.utils.previews.new()
-    if key not in _previews:
-        path = Path(__file__).with_name('previews') / (key.lower() + '.png')
-        _previews.load(key, str(path), 'IMAGE')
-    return _previews[key].icon_id
-
-
-def release_previews() -> None:
-    global _previews
-    if _previews is not None:
-        bpy.utils.previews.remove(_previews)
-        _previews = None
 
 class TSG_PT_panel(bpy.types.Panel):
     bl_label='Terrain Styles'; bl_idname='TSG_PT_panel'; bl_space_type='VIEW_3D'; bl_region_type='UI'; bl_category='Terrain'
     def draw(self,context):
-        layout=self.layout; scene=context.scene; obj=context.active_object; mod=operators.modifier(obj)
+        layout=self.layout; obj=context.active_object; mod=operators.modifier(obj)
         if paint_tools.owner(context):
             layout.label(text='Weight Paint')
             layout.template_list('MESH_UL_vgroups', 'tsg_paint_channels', obj, 'vertex_groups',
@@ -51,16 +31,15 @@ class TSG_PT_panel(bpy.types.Panel):
             layout.operator('object.tsg_finish_road', icon='LOOP_BACK')
             return
         layout.operator('mesh.tsg_generate', icon='MESH_GRID')
-        layout.prop(scene, 'tsg_style', text='New terrain style')
         if not mod and obj and obj.get('tsg_mesh_copy'):
             layout.label(text=obj.name, icon='MESH_DATA')
             if 'tsg_baked_peak' in obj:
-                layout.label(text='Displacement je uložený ve vrcholech.')
+                layout.label(text='Displacement is baked into the vertices.')
             if obj.get('tsg_source_object'):
                 layout.operator('object.tsg_return_generator', icon='LOOP_BACK')
             return
         if not mod:
-            layout.label(text='Select a generated terrain to edit',icon='INFO'); return
+            return
         layout.label(text=obj.name, icon='OBJECT_DATA')
         if operators.TSG_OT_upgrade.poll(context):
             layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Grass & LowGround', icon='FILE_REFRESH')
@@ -70,27 +49,14 @@ class TSG_PT_panel(bpy.types.Panel):
             layout.operator('object.tsg_vegetation', text='End Topology Preview' if preview == topo.LEVEL else 'End Mask Preview • ' + title, icon='HIDE_OFF').action = 'END'
         if obj.tsg_landscape.preview_mask:
             layout.prop(obj.tsg_landscape, 'preview_mask', text='Mask Preview', toggle=True, icon='HIDE_OFF')
-        header, presets = layout.panel('tsg_style_presets', default_closed=True)
+        header, body = layout.panel('tsg_style_presets', default_closed=True)
         header.label(text='Styles & Presets', icon='PRESET')
-        if presets:
-            row=presets.row(align=True)
-            for name, text in [('REALISTIC','Realistic'),('DESERT','Desert'),('SCIFI','Sci-fi')]:
-                op=row.operator('object.tsg_style',text=text,depress=obj.get('tsg_style') == name); op.style=name
-            row=presets.row(align=True); row.prop(scene,'tsg_preset',text=''); row.operator('object.tsg_preset',text='Apply')
-            presets.prop(obj.tsg_landscape,'keep_preset_surface')
-            if operators.has_thermal(obj):
-                head, body = presets.panel('tsg_landform_library', default_closed=True)
-                head.label(text='Terrain Library')
-                if body:
-                    columns = body.row(align=True)
-                    for key, title in PREVIEW_PRESETS:
-                        column = columns.column(align=True)
-                        column.template_icon(icon_value=preset_icon(key), scale=3.2)
-                        column.operator('object.tsg_preset', text=title).choice = key
-            row=presets.row(align=True); row.operator('object.tsg_random_seed',icon='FILE_REFRESH'); row.operator('object.tsg_reset',icon='LOOP_BACK')
+        if body:
+            label = presets.PRESET_LABELS.get(obj.get('tsg_preset'), 'Select Preset')
+            body.operator_menu_enum('object.tsg_preset', 'choice', text=label)
         ids=nodes_builder.input_ids(mod.node_group)
         for title,names in [('Shape',('Size X','Size Y','Vertices X','Vertices Y','Height','Offset')),
-                            ('Noise',('Seed','Scale','Detail','Roughness','Lacunarity','Warp','Wind Direction','Ridges','Style Intensity','Dune Realism','Dune Bend','Dune Asymmetry','Dune Sharpness')),
+                            ('Noise',('Seed','Scale','Detail','Roughness','Lacunarity','Warp','Wind Direction','Ridges')),
                             ('Adjustments',('Island','Coast Irregularity','Terraces','Terrace Step','Erosion Detail','Smooth','Clamp Min','Clamp Max'))]:
             head, box = layout.panel('tsg_shape_' + names[0], default_closed=title != 'Shape')
             head.label(text=title)
@@ -110,25 +76,25 @@ class TSG_PT_panel(bpy.types.Panel):
                 settings.enabled = toggle.value
                 if topo.ROUNDING in ids:
                     settings.prop(operators.socket(mod, topo.ROUNDING), 'value', text='Slope Rounding', slider=True)
-                settings.prop(operators.socket(mod, topo.ANGLE), 'value', text='Sklon hrany od')
+                settings.prop(operators.socket(mod, topo.ANGLE), 'value', text='Minimum Edge Slope')
                 target = operators.socket(mod, topo.TARGET)
-                settings.prop(target, 'value', text='Cílová délka')
+                settings.prop(target, 'value', text='Target Length')
                 if target.value == 0:
                     step = max(operators.socket(mod, 'Size ' + k).value /
                                max(1, operators.socket(mod, 'Vertices ' + k).value - 1) for k in 'XY')
-                    settings.label(text=f'Auto • {1.5 * step:.4g} jednotek terénu')
-                settings.prop(operators.socket(mod, topo.STEPS), 'value', text='Počet průchodů')
-                settings.prop(operators.socket(mod, topo.BUDGET), 'value', text='Max. nových vrcholů')
-                settings.label(text='Při překročení limitu se celý průchod vynechá.', icon='INFO')
+                    settings.label(text=f'Auto • {1.5 * step:.4g} terrain units')
+                settings.prop(operators.socket(mod, topo.STEPS), 'value', text='Pass Count')
+                settings.prop(operators.socket(mod, topo.BUDGET), 'value', text='Max New Vertices')
+                settings.label(text='The entire pass is skipped if it exceeds the limit.', icon='INFO')
                 active = preview == topo.LEVEL
                 row = box.row()
                 row.enabled = toggle.value or active
                 row.operator('object.tsg_vegetation', text='End Topology Preview' if active else 'Preview Topology',
                              depress=active, icon='MESH_GRID').action = 'TOPOLOGY'
                 if active:
-                    box.label(text='Modrá • původní síť')
-                    box.label(text='Tyrkysová → zelená → žlutá • 1–3')
-                    box.label(text='Červená → fialová • 4–5')
+                    box.label(text='Blue • original mesh')
+                    box.label(text='Turquoise → green → yellow • 1–3')
+                    box.label(text='Red → purple • 4–5')
         if not operators.has_landscape(obj):
             draw_surface_settings(layout, obj, mod)
 
@@ -248,7 +214,7 @@ def draw_adaptive(layout, context):
     last = obj.modifiers[-1] if obj.modifiers else None
     active = bool(last and last.type == 'SUBSURF' and last.use_adaptive_subdivision)
     if not mesh_detail.output_for(mat):
-        layout.label(text='Vyberte materiál terénu.', icon='INFO')
+        layout.label(text='Select a terrain material.', icon='INFO')
         return
     relief = mesh_detail.has_offset(mat)
     if (not active or context.scene.render.engine != 'CYCLES' or not last.show_render
@@ -262,16 +228,16 @@ def draw_adaptive(layout, context):
         layout.prop(last, prop)
         layout.prop(last, 'levels', text='Viewport Levels')
         if prop == 'adaptive_pixel_size' and last.adaptive_pixel_size < 1:
-            layout.label(text='Pod 1 px výrazně roste spotřeba paměti.', icon='ERROR')
+            layout.label(text='Memory use rises sharply below 1 px.', icon='ERROR')
         if prop == 'adaptive_pixel_size' and relief and mat.displacement_method != 'BUMP':
             scene = context.scene.cycles
             preview = last.adaptive_pixel_size * scene.preview_dicing_rate
             final = last.adaptive_pixel_size * scene.dicing_rate
-            layout.label(text=f'Náhled {preview:g} px  •  Render {final:g} px')
+            layout.label(text=f'Viewport {preview:g} px  •  Render {final:g} px')
             if max(preview, final) > 4:
-                layout.label(text='Pro detail skal zkuste 2–4 px.', icon='INFO')
+                layout.label(text='Try 2–4 px for detailed rocks.', icon='INFO')
         head, limits = layout.panel('tsg_scene_dicing', default_closed=True)
-        head.label(text='Cycles • celá scéna')
+        head.label(text='Cycles • entire scene')
         if limits:
             limits.prop(context.scene.cycles, 'max_subdivisions')
             limits.prop(context.scene.cycles, 'preview_dicing_rate')
@@ -281,7 +247,7 @@ def draw_adaptive(layout, context):
     box.prop(mat, 'displacement_method', text='Cycles')
     _, strength = layer_materials.control_nodes(mat, 'all')
     if strength and relief:
-        box.prop(strength.outputs[0], 'default_value', text='Displacement • celková síla')
+        box.prop(strength.outputs[0], 'default_value', text='Displacement • Overall Strength')
     style = mat.node_tree.nodes.get('TSG Style Displacement')
     if style and relief:
         box.prop(style.inputs['Scale'], 'default_value', text='Displacement Scale')
@@ -291,13 +257,13 @@ def draw_adaptive(layout, context):
         box.prop(bump.inputs['Strength'], 'default_value', text='Bump Strength')
         box.prop(bump.inputs['Distance'], 'default_value', text='Bump Distance')
     if 'tsg_baked_peak' in obj and not relief:
-        box.label(text='Reliéf je již zapsán do geometrie.', icon='CHECKMARK')
+        box.label(text='Relief is already baked into the geometry.', icon='CHECKMARK')
     elif not relief:
-        box.label(text='Výstup Displacement není připojen.', icon='INFO')
+        box.label(text='The Displacement output is disconnected.', icon='INFO')
     elif mat.displacement_method == 'BUMP':
-        box.label(text='Bump mění pouze stínování.', icon='INFO')
+        box.label(text='Bump affects shading only.', icon='INFO')
     elif context.scene.render.engine != 'CYCLES':
-        box.label(text='Pro skutečný reliéf zapněte Cycles.', icon='INFO')
+        box.label(text='Enable Cycles for true displacement.', icon='INFO')
 
 
 class TSG_PT_detail_mesh(bpy.types.Panel):
@@ -334,18 +300,18 @@ class TSG_PT_detail_mesh(bpy.types.Panel):
             nx, ny = (operators.socket(mod, k).value for k in ('Vertices X', 'Vertices Y'))
             factor = 2 ** s.mesh_levels
             count = ((nx - 1) * factor + 1) * ((ny - 1) * factor + 1)
-            box.label(text=f'Před zahuštěním ≈ {count:,} vrcholů', icon='ERROR' if count > 2000000 else 'INFO')
-            box.label(text='Výška materiálů se zapíše do vrcholů.')
+            box.label(text=f'Before subdivision ≈ {count:,} vertices', icon='ERROR' if count > 2000000 else 'INFO')
+            box.label(text='Material height will be baked into the vertices.')
             if not mesh_detail.has_offset(obj.active_material):
                 ready = False
-                box.label(text='Nejprve připojte Displacement.', icon='ERROR')
+                box.label(text='Connect Displacement first.', icon='ERROR')
         elif s.mesh_mode == 'ADAPTIVE':
             last = obj.modifiers[-1]
             ready = last.type == 'SUBSURF' and last.use_adaptive_subdivision
             if not ready:
-                box.label(text='Nejprve zapněte Adaptive Subdivision.', icon='INFO')
+                box.label(text='Enable Adaptive Subdivision first.', icon='INFO')
         else:
-            box.label(text='Reliéf zůstane v materiálu.', icon='INFO')
+            box.label(text='Relief stays in the material.', icon='INFO')
         box.prop(s, 'mesh_hide_source')
         if custom_materials.needs_refresh(obj):
             box.operator('object.tsg_apply_layers', icon='FILE_REFRESH')
@@ -398,15 +364,15 @@ class RegionPanel:
         settings = obj.tsg_landscape
         if self.zone == 'lowground':
             box = layout.box()
-            box.label(text='Přechod z nížin do kopců', icon='MOD_MASK')
-            fit = box.operator('object.tsg_custom_layer', text='Přizpůsobit terénu', icon='FILE_REFRESH')
+            box.label(text='Lowland to Hill Transition', icon='MOD_MASK')
+            fit = box.operator('object.tsg_custom_layer', text='Fit to Terrain', icon='FILE_REFRESH')
             fit.action, fit.zone = 'FIT_GROUND', 'lowground'
             box.prop(settings, 'lowground_height')
             box.prop(settings, 'lowground_fade')
             top = settings.lowground_height + settings.lowground_fade
-            box.label(text=f'Od {top:.2f} m výše je maska nulová.')
+            box.label(text=f'Mask is zero at and above {top:.2f} m.')
             head, slope = box.panel('tsg_lowground_angle', default_closed=True)
-            head.label(text='Omezení sklonu')
+            head.label(text='Slope Limit')
             if slope:
                 slope.prop(settings, 'lowground_slope')
                 slope.prop(settings, 'lowground_slope_fade')
@@ -416,11 +382,11 @@ class RegionPanel:
             if settings.fill_rock:
                 base = next((l.material for l in settings.rock_stack.layers if l.enabled and l.material), None)
                 if base:
-                    box.label(text='Podklad • ' + base.name, icon='MATERIAL')
-                    box.label(text='Bez masky vrstvy, síla 100 %')
+                    box.label(text='Base • ' + base.name, icon='MATERIAL')
+                    box.label(text='No layer mask, 100% strength')
                 else:
-                    box.label(text='Přidejte a zapněte materiál Rock', icon='INFO')
-            draw_inputs(box, mod, [('Rock Slope Start', 'Začátek skály'), ('Rock Slope Fade', 'Šířka přechodu')])
+                    box.label(text='Add and enable a Rock material', icon='INFO')
+            draw_inputs(box, mod, [('Rock Slope Start', 'Rock Start'), ('Rock Slope Fade', 'Transition Width')])
         if self.zone == 'low' and not settings.ground and not settings.low and settings.low_stack.layers:
             layout.prop(settings, 'fill_ground')
         custom_materials.draw_material_layers(layout, obj, self.zone)
@@ -428,7 +394,7 @@ class RegionPanel:
         # Keep older base slots editable only on terrains that already use them.
         if getattr(settings, self.zone, None) or (self.zone == 'rock' and settings.rock_b):
             head, legacy = layout.panel('tsg_legacy_' + self.zone, default_closed=True)
-            head.label(text='Původní podklad')
+            head.label(text='Original Base')
             if legacy:
                 material_slot(legacy, obj, self.zone, self.base_title)
                 if self.zone == 'rock' and settings.rock_b:
@@ -567,43 +533,43 @@ class TSG_PT_scatter_masks(bpy.types.Panel):
             op.action = key
 
         def coverage(body, prefix):
-            body.prop(operators.socket(mod, prefix + 'Density'), 'value', text='Celková hustota', slider=True)
+            body.prop(operators.socket(mod, prefix + 'Density'), 'value', text='Overall Density', slider=True)
             if updated:
-                body.prop(operators.socket(mod, prefix + 'Soft Rock'), 'value', text='Plynulý přechod do Rock')
+                body.prop(operators.socket(mod, prefix + 'Soft Rock'), 'value', text='Smooth Transition to Rock')
                 if operators.socket(mod, prefix + 'Soft Rock').value:
                     col = body.column(align=True)
-                    draw_inputs(col, mod, [('Rock Reach', 'Přesah do skal'), ('Rock Fade', 'Šířka přechodu')], prefix)
-                    col.label(text='Záporný přesah vytvoří odstup.', icon='INFO')
+                    draw_inputs(col, mod, [('Rock Reach', 'Rock Overlap'), ('Rock Fade', 'Transition Width')], prefix)
+                    col.label(text='Negative overlap leaves a gap.', icon='INFO')
 
         def noise(body, prefix):
-            body.prop(operators.socket(mod, prefix + 'Noise'), 'value', text='Šum hustoty')
+            body.prop(operators.socket(mod, prefix + 'Noise'), 'value', text='Density Noise')
             if not operators.socket(mod, prefix + 'Noise').value:
                 return
             box = body.box()
             if updated:
-                box.prop(operators.socket(mod, prefix + 'Noise Strength'), 'value', text='Síla šumu', slider=True)
-            draw_inputs(box, mod, [('Scale', 'Měřítko šumu'), ('Detail', 'Detail'), ('Seed', 'Seed')], prefix)
+                box.prop(operators.socket(mod, prefix + 'Noise Strength'), 'value', text='Noise Strength', slider=True)
+            draw_inputs(box, mod, [('Scale', 'Noise Scale'), ('Detail', 'Detail'), ('Seed', 'Seed')], prefix)
             header, advanced = box.panel('tsg_noise_advanced_' + prefix.strip(), default_closed=True)
-            header.label(text='Tvar přechodu šumu')
+            header.label(text='Noise Transition Shape')
             if advanced:
                 row = advanced.row(align=True)
-                draw_inputs(row, mod, [('From', 'Od'), ('To', 'Do')], prefix)
-                draw_inputs(advanced, mod, [('Falloff', 'Přesah přechodu')], prefix)
+                draw_inputs(row, mod, [('From', 'From'), ('To', 'To')], prefix)
+                draw_inputs(advanced, mod, [('Falloff', 'Transition Margin')], prefix)
                 ease = operators.socket(mod, prefix + 'Ease').value
                 op = 'object.tsg_grass_easing' if prefix == 'Grass ' else 'object.tsg_vegetation_easing'
                 advanced.operator_menu_enum(op, 'ease', text=vegetation.EASE_ITEMS[ease][1])
-                draw_inputs(advanced, mod, [('Invert', 'Obrátit šum'), ('Variation', 'Nepravidelnost')], prefix)
+                draw_inputs(advanced, mod, [('Invert', 'Invert Noise'), ('Variation', 'Irregularity')], prefix)
 
         shared = []
         if operators.socket(mod, 'Show Water').value:
-            shared.append(('Grass Shore Fade', 'Přechod u vody (m)'))
+            shared.append(('Grass Shore Fade', 'Waterline Fade (m)'))
         if operators.socket(mod, 'Road Curve').value:
-            shared.append(('Road Scatter Margin', 'Odstup od cesty (m)'))
+            shared.append(('Road Scatter Margin', 'Road Clearance (m)'))
         if operators.socket(mod, 'Show Outcrop').value:
-            shared.append(('Outcrop Grass Clearance', 'Odstup od Rock Outcrop'))
+            shared.append(('Outcrop Grass Clearance', 'Rock Outcrop Clearance'))
         if shared:
             box = layout.box()
-            box.label(text='Společné pro obě masky')
+            box.label(text='Shared by Both Masks')
             draw_inputs(box, mod, shared)
 
         head, body = layout.panel('tsg_scatter_grass', default_closed=False)
@@ -622,24 +588,24 @@ class TSG_PT_scatter_masks(bpy.types.Panel):
             coverage(body, 'Vegetation ')
             noise(body, 'Vegetation ')
             body.separator()
-            body.label(text='Výška a sklon')
-            body.operator('object.tsg_vegetation', text='Přizpůsobit terénu', icon='FILE_REFRESH').action = 'FIT'
+            body.label(text='Height and Slope')
+            body.operator('object.tsg_vegetation', text='Fit to Terrain', icon='FILE_REFRESH').action = 'FIT'
             copy = body.row()
             settings = obj.tsg_landscape
             copy.enabled = bool(settings.lowground_stack.layers or
                                 any(settings.is_property_set(key) for _, key in vegetation.PROFILE))
-            copy.operator('object.tsg_vegetation', text='Převzít z textury LowGround', icon='MATERIAL').action = 'COPY'
-            draw_inputs(body, mod, [('Height', 'Plné pokrytí do (m)'),
-                                    ('Fade', 'Přechod do kopců (m)')], 'Vegetation ')
+            copy.operator('object.tsg_vegetation', text='Copy from LowGround Texture', icon='MATERIAL').action = 'COPY'
+            draw_inputs(body, mod, [('Height', 'Full Coverage Up To (m)'),
+                                    ('Fade', 'Uphill Fade (m)')], 'Vegetation ')
             top = sum(operators.socket(mod, 'Vegetation ' + k).value for k in ('Height', 'Fade'))
-            body.label(text=f'Od {top:.2f} m výše je maska nulová.')
+            body.label(text=f'Mask is zero at and above {top:.2f} m.')
             header, angles = body.panel('tsg_vegetation_slope', default_closed=True)
             from math import degrees
             end_angle = min(90., degrees(sum(operators.socket(mod, k).value
                                   for k in ('Vegetation Slope', 'Vegetation Slope Fade'))))
-            header.label(text=f'Omezení sklonu • konec při {end_angle:.1f}°')
+            header.label(text=f'Slope Limit • ends at {end_angle:.1f}°')
             if angles:
-                draw_inputs(angles, mod, [('Slope', 'Plná síla do sklonu'), ('Slope Fade', 'Přechod na svahu')], 'Vegetation ')
+                draw_inputs(angles, mod, [('Slope', 'Full Strength Up to Slope'), ('Slope Fade', 'Slope Fade')], 'Vegetation ')
 
 
 class TSG_PT_roads(bpy.types.Panel):

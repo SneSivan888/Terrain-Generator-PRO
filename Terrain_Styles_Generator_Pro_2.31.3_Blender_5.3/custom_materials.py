@@ -23,7 +23,7 @@ TERRAIN_MASKS = [
     ('tsg_layer_runoff', 'Runoff', ''),
     (masks.process.SCREE_SHADER, 'Scree', ''),
     (masks.paint_masks.OVERLAY, 'Painted Surface', ''),
-    (LOWGROUND, 'LowGround', 'Nízké, mírné části terénu'),
+    (LOWGROUND, 'LowGround', 'Low, gently sloping terrain'),
 ]
 from bpy.props import (BoolProperty, CollectionProperty, EnumProperty,
                        FloatProperty, IntProperty, PointerProperty, StringProperty)
@@ -110,7 +110,7 @@ def _socket(source, destination, socket):
         return identifiers[0]
     if index < len(destination):
         return destination[index]
-    raise ValueError('Nepodporované dynamické sockety ve zdrojovém materiálu.')
+    raise ValueError('Unsupported dynamic sockets in the source material.')
 
 
 def _set_default(source, target):
@@ -125,9 +125,9 @@ def _set_default(source, target):
 
 def _clone_tree(source, index, created, cache, stack, root=False, dimensions=None):
     if source.as_pointer() in stack:
-        raise ValueError('Zdrojový materiál obsahuje rekurzivní uzlovou skupinu.')
+        raise ValueError('The source material contains a recursive node group.')
     if source.animation_data and (source.animation_data.drivers or source.animation_data.action):
-        raise ValueError('Animovaný zdrojový shader nelze bezpečně převzít. Použijte statickou kopii materiálu.')
+        raise ValueError('An animated shader cannot be imported safely. Use a static copy of the material.')
     if not root and source.as_pointer() in cache:
         return cache[source.as_pointer()]
     tree = bpy.data.node_groups.new('TSG Custom Layer %d · %s' % (index + 1, source.name), 'ShaderNodeTree')
@@ -154,13 +154,13 @@ def _clone_tree(source, index, created, cache, stack, root=False, dimensions=Non
         tree.interface.new_socket(name='Volume', in_out='OUTPUT', socket_type='NodeSocketShader')
         tree.interface.new_socket(name='Displacement', in_out='OUTPUT', socket_type='NodeSocketVector')
     if any(item.name == _SCALE_INPUT for item in tree.interface.items_tree):
-        raise ValueError('Zdrojový materiál již obsahuje interní vstup Terrain Styles.')
+        raise ValueError('The source material already contains an internal Terrain Styles input.')
     scale_socket = tree.interface.new_socket(name=_SCALE_INPUT, in_out='INPUT', socket_type='NodeSocketVector')
     scale_socket.default_value = (1, 1, 1)
     scale_socket.hide_value = True
     for name, kind, value in _RELIEF_INPUTS:
         if any(item.name == name for item in tree.interface.items_tree):
-            raise ValueError('Zdrojový materiál již obsahuje interní vstup reliéfu Terrain Styles.')
+            raise ValueError('The source material already contains an internal Terrain Styles relief input.')
         socket = tree.interface.new_socket(name=name, in_out='INPUT', socket_type=kind)
         socket.default_value = value
         socket.hide_value = True
@@ -170,7 +170,7 @@ def _clone_tree(source, index, created, cache, stack, root=False, dimensions=Non
         if root and source_node.type == 'OUTPUT_MATERIAL':
             continue
         if source_node.type == 'SCRIPT':
-            raise ValueError('OSL Script uzly nejsou v materiálových vrstvách podporovány.')
+            raise ValueError('Material layers do not support OSL Script nodes.')
         target = tree.nodes.new(source_node.bl_idname)
         _copy_properties(source_node, target)
         for key in source_node.keys():
@@ -213,7 +213,7 @@ def _clone_tree(source, index, created, cache, stack, root=False, dimensions=Non
         engine = 'CYCLES' if bpy.context.scene.render.engine == 'CYCLES' else 'EEVEE'
         output = source.get_output_node(engine)
         if not output:
-            raise ValueError('Materiál nemá aktivní Material Output pro aktivní renderer.')
+            raise ValueError('The material has no active Material Output for the current renderer.')
         kind, signal = source_height(source, output)
         if kind == 'CUSTOM':
             tree['tsg_dynamic_offset'] = True
@@ -269,7 +269,7 @@ def _clone_tree(source, index, created, cache, stack, root=False, dimensions=Non
             tree.links.new(input_node.outputs['__TSG_Bump_Midlevel'], generated.inputs['Midlevel'])
             tree.links.new(generated.outputs[0], group_output.inputs['Displacement'])
         if not output.inputs['Surface'].is_linked and not output.inputs['Volume'].is_linked:
-            raise ValueError('Materiál nemá připojený Surface ani Volume shader.')
+            raise ValueError('The material has no Surface or Volume shader connected.')
     if tiles:
         planes = triplanar.Planes(tree, scale_output, input_node.outputs[_ANGLE], dimensions)
         for image, chain in tiles:
@@ -312,7 +312,7 @@ def _add_bump_normals(tree, index, inputs, bump_height):
         normal = shader.inputs.get('Normal')
         if normal is None or not (shader.type.startswith('BSDF_') or shader.type == 'SUBSURFACE_SCATTERING'):
             continue
-        bump = _node(tree, 'ShaderNodeBump', 'relief_bump', index, 'Dodatečný bump vrstvy')
+        bump = _node(tree, 'ShaderNodeBump', 'relief_bump', index, 'Additional Layer Bump')
         bump.location = (shader.location.x - 210, shader.location.y - 180)
         if normal.is_linked:
             tree.links.new(normal.links[0].from_socket, bump.inputs['Normal'])
@@ -332,7 +332,7 @@ def _relief_graph(tree, group, index, dimensions=None):
     rotation.invert = True
     tree.links.new(coords.outputs['Object' if dimensions else 'UV'], rotation.inputs['Vector'])
     tree.links.new(rotation.outputs['Vector'], scale.inputs[0])
-    image = _node(tree, 'ShaderNodeTexImage', 'relief_height_image', index, 'Heightmap vrstvy')
+    image = _node(tree, 'ShaderNodeTexImage', 'relief_height_image', index, 'Layer Heightmap')
     image.interpolation = 'Cubic'
     image.extension = 'REPEAT'
     if dimensions:
@@ -355,7 +355,7 @@ def _relief_graph(tree, group, index, dimensions=None):
     height.operation = 'MULTIPLY'
     height.inputs[1].default_value = 1.0
     tree.links.new(height.outputs[0], group.inputs['__TSG_Custom_ReliefHeight'])
-    extra = _node(tree, 'ShaderNodeDisplacement', 'relief_displacement', index, 'Displacement vrstvy')
+    extra = _node(tree, 'ShaderNodeDisplacement', 'relief_displacement', index, 'Layer Displacement')
     extra.space = 'OBJECT'
     tree.links.new(height.outputs[0], extra.inputs['Height'])
     native = _node(tree, 'ShaderNodeVectorMath', 'relief_source_displacement', index)
@@ -628,9 +628,9 @@ def blend_stack(tree, stack, created, masks_data, inputs, region=None, fill_grou
             continue
         index = indices[layer.uid]
         if source.get('tsg_layered') or source.get('tsg_outcrop_surface'):
-            raise ValueError('Kompozit materiálových vrstev nelze vložit do další vrstvy.')
+            raise ValueError('A material layer composite cannot be nested inside another layer.')
         if source.node_tree is None:
-            raise ValueError('Materiál %s nemá uzlový shader.' % source.name)
+            raise ValueError('Material %s has no node shader.' % source.name)
         group = _node(tree, 'ShaderNodeGroup', 'source_shader', index, source.name)
         size = _dimensions(stack.id_data)
         group['tsg_relief_size'] = size
@@ -1011,68 +1011,68 @@ def _allowed(self, material):
 
 class TSG_Custom_MaterialLayer(bpy.types.PropertyGroup):
     uid: StringProperty()
-    material: PointerProperty(name='Materiál', type=bpy.types.Material, poll=_allowed, update=_source_changed)
-    enabled: BoolProperty(name='Zobrazit vrstvu', default=True, update=_visibility_changed)
+    material: PointerProperty(name='Material', type=bpy.types.Material, poll=_allowed, update=_source_changed)
+    enabled: BoolProperty(name='Show Layer', default=True, update=_visibility_changed)
     strength: FloatProperty(name='Mix Strength', default=1., min=0., max=1., update=_controls_updated)
     projection: EnumProperty(name='Projection', items=(
-        ('AUTO', 'Auto', 'Triplanar pro Rock, původní mapování pro ostatní oblasti'),
-        ('TRIPLANAR', 'Triplanar', 'Promítnout opakované UV textury ze tří směrů podle sklonu povrchu'),
-        ('ORIGINAL', 'Original', 'Použít původní mapování zdrojového materiálu')),
+        ('AUTO', 'Auto', 'Use triplanar mapping for Rock and the original mapping for other regions'),
+        ('TRIPLANAR', 'Triplanar', 'Project tiling UV textures from three directions based on surface slope'),
+        ('ORIGINAL', 'Original', 'Use the original mapping of the source material')),
         default='AUTO', update=_source_changed)
     rotation: FloatProperty(name='Rotation Z', subtype='ANGLE', update=_controls_updated)
     noise_seed: IntProperty(name='Noise Seed', default=0, min=0, max=100000, update=_controls_updated)
-    scale_x: FloatProperty(name='Scale X', description='Násobek souřadnic textury v ose X; větší hodnota zmenší kresbu', default=1., min=.0001, soft_max=20., update=_controls_updated)
-    scale_y: FloatProperty(name='Scale Y', description='Násobek souřadnic textury v ose Y; větší hodnota zmenší kresbu', default=1., min=.0001, soft_max=20., update=_controls_updated)
-    height_source: EnumProperty(name='Zdroj reliéfu', items=(
-        ('SOURCE', 'Původní shader', 'Zachová původní bump a displacement zdrojového materiálu'),
-        ('IMAGE', 'Heightmapa', 'Obrázek jako dodatečný bump a displacement'),
-        ('NOISE', 'Procedurální šum', 'Procedurální výška bez obrázku')),
+    scale_x: FloatProperty(name='Scale X', description='Scale texture coordinates along X. Higher values make the pattern smaller', default=1., min=.0001, soft_max=20., update=_controls_updated)
+    scale_y: FloatProperty(name='Scale Y', description='Scale texture coordinates along Y. Higher values make the pattern smaller', default=1., min=.0001, soft_max=20., update=_controls_updated)
+    height_source: EnumProperty(name='Relief Source', items=(
+        ('SOURCE', 'Original Shader', 'Keep the source material’s original bump and displacement'),
+        ('IMAGE', 'Heightmap', 'Use an image for additional bump and displacement'),
+        ('NOISE', 'Procedural Noise', 'Generate procedural height without an image')),
         default='SOURCE', update=_controls_updated)
-    height_image: PointerProperty(name='Heightmapa vrstvy', type=bpy.types.Image, update=_controls_updated)
-    height_noise_scale: FloatProperty(name='Frekvence reliéfu', default=5., min=.0001, soft_max=50., update=_controls_updated)
-    height_noise_detail: FloatProperty(name='Detail reliéfu', default=3., min=0., max=15., update=_controls_updated)
-    bump_enabled: BoolProperty(name='Dodatečný Bump', default=False, update=_controls_updated)
+    height_image: PointerProperty(name='Layer Heightmap', type=bpy.types.Image, update=_controls_updated)
+    height_noise_scale: FloatProperty(name='Relief Frequency', default=5., min=.0001, soft_max=50., update=_controls_updated)
+    height_noise_detail: FloatProperty(name='Relief Detail', default=3., min=0., max=15., update=_controls_updated)
+    bump_enabled: BoolProperty(name='Additional Bump', default=False, update=_controls_updated)
     bump_strength: FloatProperty(name='Bump Strength', default=.2, min=0., max=1., update=_controls_updated)
     bump_distance: FloatProperty(name='Bump Distance', default=.1, min=0., soft_max=1., update=_controls_updated)
-    bump_invert: BoolProperty(name='Obrátit Bump', default=False, update=_controls_updated)
-    bump_to_offset: BoolProperty(name='Výška z Bump → Displacement', default=False, update=_controls_updated,
-        description='Použije signál Height ze zdrojového Bump i pro fyzický posun povrchu')
-    displacement_enabled: BoolProperty(name='Displacement vrstvy', default=True, update=_controls_updated)
+    bump_invert: BoolProperty(name='Invert Bump', default=False, update=_controls_updated)
+    bump_to_offset: BoolProperty(name='Bump Height → Displacement', default=False, update=_controls_updated,
+        description='Also use the source Bump node’s Height signal to displace the surface')
+    displacement_enabled: BoolProperty(name='Layer Displacement', default=True, update=_controls_updated)
     # Keep the original RNA key so saved values and animation paths survive.
     rock_relief_limit: FloatProperty(
-        name='Limit reliéfu (%)', default=5., min=0., max=100., soft_max=20., precision=2,
-        description='Rozsah displacementu v procentech kratší strany dlaždice vrstvy před celkovým násobkem. '
-                    'U vlastních vektorů omezuje délku posunu. Hodnota 0 vypne limit',
+        name='Relief Limit (%)', default=5., min=0., max=100., soft_max=20., precision=2,
+        description='Displacement range as a percentage of the shorter tile dimension before the global multiplier. '
+                    'For custom vectors, this limits displacement length. Set to 0 to disable the limit',
         update=_controls_updated)
-    source_displacement_scale: FloatProperty(name='Síla původního displacementu', default=1., min=0., soft_max=5., update=_controls_updated)
+    source_displacement_scale: FloatProperty(name='Original Displacement Strength', default=1., min=0., soft_max=5., update=_controls_updated)
     displacement_scale: FloatProperty(name='Displacement Scale', default=.1, soft_min=-1., soft_max=1., update=_controls_updated)
     displacement_midlevel: FloatProperty(name='Displacement Midlevel', default=.5, min=0., max=1., update=_controls_updated)
-    mask_mode: EnumProperty(name='Maska', items=(('FULL', 'Celá plocha', ''), ('HEIGHT', 'Výška', 'Lokální výška povrchu'), ('SLOPE', 'Sklon', 'Úhel povrchu ve stupních'), ('NOISE', 'Šum', 'Procedurální nepravidelná maska'), ('ATTRIBUTE', 'Atribut / Vertex Group', 'Pojmenovaný atribut nebo namalovaná váhová skupina'),
-        ('DISTANCE', 'Vzdálenost od objektu', 'V souřadnicích vybraného objektu'),
-        ('IMAGE', 'Obrázek / RGBA', 'Maska podle UV terénu')), default='FULL', update=_controls_updated)
-    center: PointerProperty(type=bpy.types.Object, name='Střed', update=_controls_updated)
-    planar: BoolProperty(name='Ignorovat výšku', default=True, update=_controls_updated)
-    radius: FloatProperty(name='Poloměr', default=1., min=0., update=_controls_updated)
-    fade: FloatProperty(name='Šířka přechodu', default=.5, min=.0001, update=_controls_updated)
-    mask_image: PointerProperty(type=bpy.types.Image, name='Obrázek', update=_controls_updated)
-    channel: EnumProperty(name='Kanál', items=[(name, label, '') for name, label in
-        [('Color','Jas'), ('Red','R'), ('Green','G'), ('Blue','B'), ('Alpha','A')]], update=_controls_updated)
-    easing: EnumProperty(name='Přechod', items=[
+    mask_mode: EnumProperty(name='Mask', items=(('FULL', 'Entire Surface', ''), ('HEIGHT', 'Height', 'Local surface height'), ('SLOPE', 'Slope', 'Surface angle in degrees'), ('NOISE', 'Noise', 'Irregular procedural mask'), ('ATTRIBUTE', 'Attribute / Vertex Group', 'Named attribute or painted vertex group'),
+        ('DISTANCE', 'Distance from Object', 'In the selected object’s coordinate space'),
+        ('IMAGE', 'Image / RGBA', 'Use terrain UVs for the mask')), default='FULL', update=_controls_updated)
+    center: PointerProperty(type=bpy.types.Object, name='Center', update=_controls_updated)
+    planar: BoolProperty(name='Ignore Height', default=True, update=_controls_updated)
+    radius: FloatProperty(name='Radius', default=1., min=0., update=_controls_updated)
+    fade: FloatProperty(name='Transition Width', default=.5, min=.0001, update=_controls_updated)
+    mask_image: PointerProperty(type=bpy.types.Image, name='Image', update=_controls_updated)
+    channel: EnumProperty(name='Channel', items=[(name, label, '') for name, label in
+        [('Color','Brightness'), ('Red','R'), ('Green','G'), ('Blue','B'), ('Alpha','A')]], update=_controls_updated)
+    easing: EnumProperty(name='Transition', items=[
         ('SMOOTHSTEP', 'Smooth', ''), ('LINEAR', 'Linear', ''), ('SMOOTHERSTEP', 'Smoother', '')],
         update=_controls_updated)
-    combine: EnumProperty(name='Terénní maska', items=[
-        ('NONE', 'Bez omezení', ''), ('MULTIPLY', 'Průnik', 'A × B'),
-        ('SUBTRACT', 'Odečíst', 'A − B'), ('MAXIMUM', 'Sjednotit', 'Maximum A a B')],
+    combine: EnumProperty(name='Terrain Mask', items=[
+        ('NONE', 'Unrestricted', ''), ('MULTIPLY', 'Intersect', 'A × B'),
+        ('SUBTRACT', 'Subtract', 'A − B'), ('MAXIMUM', 'Union', 'Maximum of A and B')],
         update=_controls_updated)
-    terrain_mask: EnumProperty(name='Oblast', items=TERRAIN_MASKS, update=_controls_updated)
-    mask_name: StringProperty(name='Název masky', default='tsg_layer_lowlands', update=_controls_updated)
-    mask_min: FloatProperty(name='Od', default=0., update=_controls_updated)
-    mask_max: FloatProperty(name='Do', default=1., update=_controls_updated)
-    falloff: FloatProperty(name='Přesah přechodu', description='Rozšíří plynulý přechod o tuto hodnotu v jednotkách masky; atribut má přesné meze Od / Do', default=.1, min=0., soft_max=2., update=_controls_updated)
-    invert: BoolProperty(name='Obrátit masku', default=False, update=_controls_updated)
-    noise_scale: FloatProperty(name='Měřítko šumu', default=2., min=.0001, soft_max=20., update=_controls_updated)
-    noise_detail: FloatProperty(name='Detail šumu', default=2., min=0., max=15., update=_controls_updated)
-    noise_amount: FloatProperty(name='Nepravidelnost přechodu', description='Přičte centrovaný šum k hodnotě masky před plynulým přechodem', default=0., min=0., soft_max=1., update=_controls_updated)
+    terrain_mask: EnumProperty(name='Region', items=TERRAIN_MASKS, update=_controls_updated)
+    mask_name: StringProperty(name='Mask Name', default='tsg_layer_lowlands', update=_controls_updated)
+    mask_min: FloatProperty(name='From', default=0., update=_controls_updated)
+    mask_max: FloatProperty(name='To', default=1., update=_controls_updated)
+    falloff: FloatProperty(name='Transition Margin', description='Extend the smooth transition by this amount in mask units. Attributes use the exact From and To limits', default=.1, min=0., soft_max=2., update=_controls_updated)
+    invert: BoolProperty(name='Invert Mask', default=False, update=_controls_updated)
+    noise_scale: FloatProperty(name='Noise Scale', default=2., min=.0001, soft_max=20., update=_controls_updated)
+    noise_detail: FloatProperty(name='Noise Detail', default=2., min=0., max=15., update=_controls_updated)
+    noise_amount: FloatProperty(name='Transition Irregularity', description='Add centered noise to the mask value before smoothing the transition', default=0., min=0., soft_max=1., update=_controls_updated)
 
 
 # Apply explicitly to additions, not RNA defaults: old .blend files omit
@@ -1093,7 +1093,7 @@ def mask_defaults(layer):
 
 class TSG_PG_zone_stack(bpy.types.PropertyGroup):
     solo_uid: StringProperty(default='', update=_controls_updated)
-    enabled: BoolProperty(name='Mixovat vlastní materiály', default=True, update=_controls_updated)
+    enabled: BoolProperty(name='Blend Custom Materials', default=True, update=_controls_updated)
     layers: CollectionProperty(type=TSG_Custom_MaterialLayer)
     active_index: IntProperty(default=0, min=0, update=_controls_updated)
 
@@ -1108,15 +1108,15 @@ class TSG_OT_custom_layer(bpy.types.Operator):
     @classmethod
     def description(cls, context, properties):
         return {
-            'FIT_GROUND': 'Odhadnout výšku nížin a šířku přechodu podle aktuálního terénu',
-            'DEFAULT_MASK': 'Nastavit výchozí šum pouze pro vybranou vrstvu. Materiál a reliéf zůstanou beze změny',
-            'ADD': 'Přidat materiál do seznamu',
-            'REMOVE': 'Odebrat vybranou vrstvu',
-            'UP': 'Posunout vrstvu nahoru',
-            'DOWN': 'Posunout vrstvu dolů',
-            'COPY': 'Duplikovat vybranou vrstvu včetně nastavení',
-            'SOLO': 'Zobrazit jen vybraný materiál v celé oblasti bez jeho vnitřní masky. Dalším kliknutím se vrátíte k mixu',
-            'PREVIEW': 'Přepnout náhled masky vybrané vrstvy',
+            'FIT_GROUND': 'Estimate lowland height and transition width from the current terrain',
+            'DEFAULT_MASK': 'Reset noise only for the selected layer. Keep its material and relief settings',
+            'ADD': 'Add a material to the list',
+            'REMOVE': 'Remove the selected layer',
+            'UP': 'Move the layer up',
+            'DOWN': 'Move the layer down',
+            'COPY': 'Duplicate the selected layer and its settings',
+            'SOLO': 'Show only the selected material across the region without its internal mask. Click again to restore the blend',
+            'PREVIEW': 'Toggle the selected layer’s mask preview',
         }[properties.action]
 
     @classmethod
@@ -1131,7 +1131,7 @@ class TSG_OT_custom_layer(bpy.types.Operator):
         index = settings.active_index
         if self.action == 'FIT_GROUND':
             if self.zone != 'lowground' or not fit_lowground(context, context.active_object):
-                self.report({'WARNING'}, 'Chybí výšky terénu. Nastavte výšku ručně.')
+                self.report({'WARNING'}, 'Terrain height data is missing. Set the height manually.')
                 return {'CANCELLED'}
             return {'FINISHED'}
         if self.action == 'PREVIEW':
@@ -1204,7 +1204,7 @@ class TSG_UL_custom_material_layers(bpy.types.UIList):
         if getattr(data, 'solo_uid', '') == item.uid and item.uid:
             row.label(text='', icon='SOLO_ON')
         row.prop(item, 'enabled', text='')
-        row.label(text=item.material.name if item.material else 'Vyberte materiál', icon='MATERIAL')
+        row.label(text=item.material.name if item.material else 'Select a material', icon='MATERIAL')
 
 
 def draw_material_layers(body, obj, zone):
@@ -1215,16 +1215,16 @@ def draw_material_layers(body, obj, zone):
         body.prop(settings, 'enabled')
         mat = obj.active_material
         if mat and mat.get('tsg_layered'):
-            body.prop(mat, 'displacement_method', text='Režim povrchu v Cycles')
+            body.prop(mat, 'displacement_method', text='Cycles Surface Mode')
         else:
-            body.prop(terrain, 'surface_method', text='Režim povrchu v Cycles')
+            body.prop(terrain, 'surface_method', text='Cycles Surface Mode')
     if needs_refresh(obj):
         if obj.session_uid in _pending:
-            body.label(text='Aktualizuji materiály…', icon='TIME')
+            body.label(text='Updating materials…', icon='TIME')
         else:
             warning = body.column()
             warning.alert = True
-            warning.label(text='Změny čekají na Apply Materials', icon='ERROR')
+            warning.label(text='Click Apply Materials to apply pending changes', icon='ERROR')
             if obj.session_uid in _errors:
                 warning.label(text=_errors[obj.session_uid][:90])
             warning.operator('object.tsg_apply_layers', icon='FILE_REFRESH')
@@ -1239,7 +1239,7 @@ def draw_material_layers(body, obj, zone):
         op = button.operator('object.tsg_custom_layer', text='', icon=icon)
         op.action, op.zone = action, zone
     if settings.layers:
-        body.label(text='Pozdější vrstvy překrývají předchozí.', icon='INFO')
+        body.label(text='Later layers cover earlier layers.', icon='INFO')
         layer = settings.layers[min(settings.active_index, len(settings.layers) - 1)]
         box = body.box()
         row = box.row(align=True)
@@ -1254,7 +1254,7 @@ def draw_material_layers(body, obj, zone):
             isolated = bool(solo and solo == layer.uid)
             row = box.row(align=True)
             row.enabled = bool(layer.material and settings.enabled)
-            op = row.operator('object.tsg_custom_layer', text='Ukončit Solo' if isolated else 'Solo',
+            op = row.operator('object.tsg_custom_layer', text='Exit Solo' if isolated else 'Solo',
                               icon='SOLO_ON' if isolated else 'SOLO_OFF', depress=isolated)
             op.action, op.zone = 'SOLO', zone
             if solo:
@@ -1268,7 +1268,7 @@ def draw_material_layers(body, obj, zone):
                             and other.mask_mode == 'FULL' and other.strength == 1.
                             and (other.combine == 'NONE' or
                                  (other.combine == 'MULTIPLY' and other.terrain_mask == region))):
-                        box.label(text='Překrývá ji vrstva ' + str(i + 1) + ' • ' + other.material.name, icon='INFO')
+                        box.label(text='Covered by layer ' + str(i + 1) + ' • ' + other.material.name, icon='INFO')
                         break
         box.prop(layer, 'strength', slider=True)
         automatic = 'Triplanar' if zone == 'rock' else 'Original'
@@ -1284,9 +1284,9 @@ def draw_material_layers(body, obj, zone):
         if layer.height_source == 'IMAGE':
             relief.prop(layer, 'height_image')
             if layer.height_image is None:
-                relief.label(text='Vyberte nebo vygenerujte heightmapu.', icon='INFO')
+                relief.label(text='Select or generate a heightmap.', icon='INFO')
             elif layer.height_image.colorspace_settings.name != 'Non-Color':
-                relief.label(text='Pro výšková data je vhodná mapa Non-Color.', icon='INFO')
+                relief.label(text='Use Non-Color for height data.', icon='INFO')
         elif layer.height_source == 'NOISE':
             relief.prop(layer, 'height_noise_scale')
             relief.prop(layer, 'height_noise_detail')
@@ -1296,11 +1296,11 @@ def draw_material_layers(body, obj, zone):
         native_bump = kind == 'BUMP' and height is not None
         if layer.height_source == 'SOURCE' and layer.material:
             if kind == 'DISPLACEMENT' and height:
-                relief.label(text='Výška ze zdrojového Displacement', icon='CHECKMARK')
+                relief.label(text='Height from Source Displacement', icon='CHECKMARK')
             elif native_bump:
                 relief.prop(layer, 'bump_to_offset')
             elif kind is None:
-                relief.label(text='Chybí výška. Zvolte mapu nebo šum.', icon='INFO')
+                relief.label(text='No height data. Choose a map or noise.', icon='INFO')
         if layer.height_source != 'SOURCE' or (kind == 'DISPLACEMENT' and height):
             relief.prop(layer, 'bump_enabled')
             if layer.bump_enabled:
@@ -1323,8 +1323,8 @@ def draw_material_layers(body, obj, zone):
                 if group and group.node_tree and (kind in {'DISPLACEMENT', 'CUSTOM'}
                         or layer.height_source != 'SOURCE' or (native_bump and layer.bump_to_offset)):
                     limit = _relief_limit(layer, group['tsg_relief_size'])
-                    title = 'Limit posunu' if group.node_tree.get('tsg_dynamic_offset') else 'Limit rozsahu'
-                    relief.label(text=f'{title} vrstvy {limit:.4g} m', icon='INFO')
+                    title = 'Layer Offset Limit' if group.node_tree.get('tsg_dynamic_offset') else 'Layer Range Limit'
+                    relief.label(text=f'{title} {limit:.4g} m', icon='INFO')
         row = box.row(align=True)
         row.prop(layer, 'mask_mode')
         reset = row.operator('object.tsg_custom_layer', text='', icon='LOOP_BACK')
@@ -1332,7 +1332,7 @@ def draw_material_layers(body, obj, zone):
         if (zone == 'low' and terrain.fill_ground and not terrain.ground and not terrain.low
                 and layer.mask_mode != 'FULL' and layer.material
                 and next((entry.uid for entry in settings.layers if entry.material), None) == layer.uid):
-            box.label(text='Pro souvislý podklad zvolte Celá plocha.', icon='INFO')
+            box.label(text='For continuous coverage, select Entire Surface.', icon='INFO')
         mode = layer.mask_mode
         if mode == 'DISTANCE':
             box.prop(layer, 'center')
@@ -1363,7 +1363,7 @@ def draw_material_layers(body, obj, zone):
         if layer.combine != 'NONE':
             box.prop(layer, 'terrain_mask')
         if (mode == 'DISTANCE' and not layer.center) or (mode == 'IMAGE' and not layer.mask_image):
-            box.label(text='Vyber zdroj masky pro zobrazení vrstvy.', icon='INFO')
+            box.label(text='Choose a mask source to display the layer.', icon='INFO')
         preview = box.row()
         active = terrain.preview_mask and terrain.preview_zone == zone
         preview.alert = active

@@ -6,18 +6,18 @@ from . import material_presets as p, custom_materials as cm, layer_materials as 
 from . import landscape_masks as masks, operators as ops, triplanar
 
 class MeshStyle(bpy.types.PropertyGroup):
-    mode: EnumProperty(name='Režim',items=[('AUTO','Auto Landscape','Rozdělit podle místní výšky a sklonu'),('ZONE','Single Region','Vrstvy jedné oblasti na celém objektu'),('ONE','Single Material','Jeden zdrojový materiál')])
-    zone: EnumProperty(name='Oblast',items=[x for x in p.SCOPE if x[0] in cm.ZONES or x[0]=='road'])
-    scale: FloatProperty(name='Opakování textur',default=1,min=.001,soft_max=20)
-    tri: BoolProperty(name='Triplanar bez UV',default=True)
-    slope: FloatProperty(name='Začátek skály',subtype='ANGLE',default=radians(30),min=0,max=radians(90))
-    fade: FloatProperty(name='Přechod skály',subtype='ANGLE',default=radians(10),min=.001,max=radians(90))
-    high: FloatProperty(name='Výšiny od Z',default=1.3,subtype='DISTANCE')
-    low: FloatProperty(name='Nížiny do Z',default=.5,subtype='DISTANCE')
-    blend: FloatProperty(name='Výškový přechod',default=.5,min=.0001,subtype='DISTANCE')
-    shore: BoolProperty(name='Virtuální hladina')
-    water: FloatProperty(name='Hladina Z',subtype='DISTANCE')
-    width: FloatProperty(name='Výška pásu pláže',default=.3,min=.001,subtype='DISTANCE')
+    mode: EnumProperty(name='Mode',items=[('AUTO','Auto Landscape','Divide by local height and slope'),('ZONE','Single Region','Apply one region’s layers to the entire object'),('ONE','Single Material','Use one source material')])
+    zone: EnumProperty(name='Region',items=[x for x in p.SCOPE if x[0] in cm.ZONES or x[0]=='road'])
+    scale: FloatProperty(name='Texture Repeats',default=1,min=.001,soft_max=20)
+    tri: BoolProperty(name='Triplanar Without UVs',default=True)
+    slope: FloatProperty(name='Rock Start',subtype='ANGLE',default=radians(30),min=0,max=radians(90))
+    fade: FloatProperty(name='Rock Transition',subtype='ANGLE',default=radians(10),min=.001,max=radians(90))
+    high: FloatProperty(name='Highlands Above Z',default=1.3,subtype='DISTANCE')
+    low: FloatProperty(name='Lowlands Below Z',default=.5,subtype='DISTANCE')
+    blend: FloatProperty(name='Height Transition',default=.5,min=.0001,subtype='DISTANCE')
+    shore: BoolProperty(name='Virtual Water Level')
+    water: FloatProperty(name='Water Level Z',subtype='DISTANCE')
+    width: FloatProperty(name='Beach Band Height',default=.3,min=.001,subtype='DISTANCE')
 
 def eligible(o):
     return o and o.type=='MESH' and o.is_editable and o.mode=='OBJECT' and not ops.modifier(o)
@@ -134,7 +134,7 @@ def compose(ctx,o,tmp,data,index,notes):
                         if key!='uid': setattr(l,key,getattr(src,key))
                     l['tsg_noise_4d']=bool(src.get('tsg_noise_4d'))
                 st.layers.clear()
-            if not t.layers: raise ValueError('Oblast nemá aktivní materiál.')
+            if not t.layers: raise ValueError('The region has no active material.')
             first=t.layers[0]
             first.mask_mode='FULL'
             first.combine='NONE'
@@ -146,7 +146,7 @@ def compose(ctx,o,tmp,data,index,notes):
             if 'low' in active:
                 t.fill_ground=True
             if not active and not t.layers and not any(getattr(t,k) for k in ('ground','low','rock','high','beach','bed')):
-                raise ValueError('Sada nemá krajinné vrstvy. Zkuste Single Material.')
+                raise ValueError('The set has no landscape layers. Try Single Material.')
         # Convert base slots into ordinary layers for the same UV-free projection.
         for key,_ in lm.LAYERS:
             m=getattr(t,key)
@@ -210,7 +210,7 @@ class ApplyMesh(bpy.types.Operator):
         before={x.session_uid for x in p.imported_data()}
         try:
             choices=[(label,m.name) for label,m in sources(read(ctx,'all',set()))]
-            if not choices: raise ValueError('Prázdná sada.')
+            if not choices: raise ValueError('Empty set.')
         except Exception as exc:
             self.report({'ERROR'},str(exc))
             return {'CANCELLED'}
@@ -220,7 +220,7 @@ class ApplyMesh(bpy.types.Operator):
             menu.layout.operator_context='EXEC_DEFAULT'
             for i,(label,name) in enumerate(choices):
                 menu.layout.operator('object.tsg_apply_mesh_style',text=label+' • '+name,icon='MATERIAL').index=i
-        ctx.window_manager.popup_menu(draw,title='Vybrat materiál')
+        ctx.window_manager.popup_menu(draw,title='Select Material')
         return {'FINISHED'}
 
     def execute(self,ctx):
@@ -236,12 +236,12 @@ class ApplyMesh(bpy.types.Operator):
             if self.remove:
                 if mod: o.modifiers.remove(mod)
             else:
-                if s.mode=='ONE' and self.index<0: raise ValueError('Vyberte materiál.')
+                if s.mode=='ONE' and self.index<0: raise ValueError('Select a material.')
                 data=read(ctx,s.zone if s.mode=='ZONE' else 'all',notes)
                 for im in bpy.data.images:
                     if (im.session_uid not in before and im.source=='FILE' and im.filepath and
                             not im.packed_file and not p.os.path.isfile(bpy.path.abspath(im.filepath))):
-                        notes.add('Chybí textura: '+im.name)
+                        notes.add('Missing texture: '+im.name)
                 tmp=bpy.data.objects.new('TSG Mesh staging',None)
                 mat,active=compose(ctx,o,tmp,data,self.index,notes)
                 g=bpy.data.node_groups.new('TSG • Mesh Materials','GeometryNodeTree')
@@ -279,23 +279,23 @@ class MeshPanel(bpy.types.Panel):
         o=ctx.object
         s=o.tsg_mesh_style
         name=ctx.window_manager.tsg_material_set
-        layout.menu('TSG_MT_material_sets',text=name or 'Vybrat sadu…',icon='PRESET')
+        layout.menu('TSG_MT_material_sets',text=name or 'Select Set…',icon='PRESET')
         if name:
             layout.prop(s,'mode')
             if s.mode=='ZONE': layout.prop(s,'zone')
             if s.mode=='AUTO':
                 b=layout.box()
-                b.label(text='Místní souřadnice objektu')
+                b.label(text='Local object coordinates')
                 for k in ('slope','fade','low','high','blend','shore'): b.prop(s,k)
                 if s.shore:
                     b.prop(s,'water')
                     b.prop(s,'width')
             layout.prop(s,'tri')
             layout.prop(s,'scale')
-            layout.operator(ApplyMesh.bl_idname,text='Vybrat materiál…' if s.mode=='ONE' else 'Apply to Selected Mesh',icon='MATERIAL')
+            layout.operator(ApplyMesh.bl_idname,text='Select Material…' if s.mode=='ONE' else 'Apply to Selected Mesh',icon='MATERIAL')
         m=modifier(o)
         if m:
-            layout.prop(m,'show_viewport',text='Zobrazit v náhledu')
-            layout.operator(ApplyMesh.bl_idname,text='Odebrat z objektu',icon='X').remove=True
+            layout.prop(m,'show_viewport',text='Show in Viewport')
+            layout.operator(ApplyMesh.bl_idname,text='Remove from Object',icon='X').remove=True
 
 CLASSES=(MeshStyle,ApplyMesh,MeshPanel)

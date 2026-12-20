@@ -2,8 +2,8 @@
 """Terrain Styles Generator – a self-contained Blender extension."""
 import bpy
 from bpy.app.handlers import persistent
-from bpy.props import EnumProperty, PointerProperty
-from . import operators, ui, presets, layer_materials, road_tools, paint_tools, asset_scatter, heightmaps
+from bpy.props import PointerProperty
+from . import operators, ui, layer_materials, road_tools, paint_tools, asset_scatter, heightmaps
 
 from . import custom_materials, vegetation, material_presets, mesh_presets
 
@@ -32,8 +32,6 @@ def register() -> None:
     material_presets.register_properties()
     bpy.types.Object.tsg_mesh_style = PointerProperty(type=mesh_presets.MeshStyle)
     bpy.types.Object.tsg_heightmap = PointerProperty(type=heightmaps.TSG_PG_heightmap)
-    bpy.types.Scene.tsg_style = EnumProperty(name='Style', items=presets.STYLES, default='REALISTIC')
-    bpy.types.Scene.tsg_preset = EnumProperty(name='Preset', items=presets.PRESETS, default='MOUNTAINS')
     bpy.types.Object.tsg_landscape = PointerProperty(type=layer_materials.TSG_PG_landscape)
     bpy.types.Scene.tsg_road_edit_terrain = PointerProperty(type=bpy.types.Object, options={'SKIP_SAVE'})
     bpy.types.VIEW3D_MT_mesh_add.append(ui.menu_func)
@@ -45,14 +43,11 @@ def unregister() -> None:
     del bpy.types.Object.tsg_mesh_style
     vegetation._views.clear()
     custom_materials.cancel_refresh()
-    ui.release_previews()
     if sync_surface_materials in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(sync_surface_materials)
     bpy.types.VIEW3D_MT_mesh_add.remove(ui.menu_func)
     del bpy.types.Object.tsg_heightmap
     del bpy.types.Object.tsg_landscape
     del bpy.types.Scene.tsg_road_edit_terrain
-    del bpy.types.Scene.tsg_preset
-    del bpy.types.Scene.tsg_style
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

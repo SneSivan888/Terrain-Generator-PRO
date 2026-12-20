@@ -22,13 +22,13 @@ SLOTS = {
     'road': ('road','road_b'), 'outcrop': tuple(k for k,_ in lm.ROCK_LAYERS),
     'water': (), 'global': ('painted',),
 }
-SCOPE = [('all','Celá sada','Všechny oblasti včetně společného mapování a režimu povrchu'),
-         ('rock','Rock','Skály a suť'), ('beach','Beach','Pláž a dno'),
-         ('low','Lowlands','Nížiny včetně Ground a Runoff'),
-         ('lowground','LowGround','Nízké polohy a přechod do svahů'),
-         ('high','Highlands','Výšiny'), ('road','Road','Oba materiály a jejich mix'),
-         ('outcrop','Rock Outcrop','Stěna, úpatí a vrchol'),
-         ('water','Water','Pouze materiál vody')]
+SCOPE = [('all','Entire Set','All regions including shared mapping and surface mode'),
+         ('rock','Rock','Rock and Scree'), ('beach','Beach','Beach and Seabed'),
+         ('low','Lowlands','Lowlands including Ground and Runoff'),
+         ('lowground','LowGround','Low elevations and the transition to slopes'),
+         ('high','Highlands','Highlands'), ('road','Road','Both materials and their blend'),
+         ('outcrop','Rock Outcrop','Wall, base and summit'),
+         ('water','Water','Water material only')]
 FIELDS = {
     'rock': ('Rock Slope Start','Rock Slope Fade','Deposit Start','Deposit Fade'),
     'beach': ('Beach Width','Beach Rise','Shallow Depth','Bed Start Depth','Bed Fade Depth'),
@@ -49,7 +49,7 @@ LAYER_KEYS = tuple(cm.TSG_Custom_MaterialLayer.__annotations__)
 def directory(create=False):
     base = bpy.utils.user_resource('DATAFILES', path='terrain_styles/material_presets', create=create)
     if not base:
-        raise OSError('Složka uživatelských dat Blenderu není dostupná.')
+        raise OSError('The Blender user data folder is unavailable.')
     return Path(base)
 
 
@@ -66,10 +66,10 @@ def file_for(name, create=False):
     if (not name or name.startswith('.') or name.endswith('.') or len(name)>70
         or re.search(r'[<>:"/\\|?*\x00-\x1f]',name)
         or re.fullmatch(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]',name.split('.')[0],re.I)):
-        raise ValueError('Použijte běžný název bez lomítek, nejvýše 70 znaků.')
+        raise ValueError('Use a name of up to 70 characters without slashes.')
     path=directory(create)/(name+EXT)
     if path.is_symlink():
-        raise ValueError('Symbolický odkaz nelze použít jako preset.')
+        raise ValueError('A symbolic link cannot be used as a preset.')
     return path
 
 
@@ -121,7 +121,7 @@ def encode(block, data):
         if isinstance(item,bpy.types.Object):
             return {'object_name':item.name}
         if not isinstance(item,(bpy.types.Material,bpy.types.Image)):
-            raise TypeError('Nepodporovaný typ v presetu.')
+            raise TypeError('Unsupported type in preset.')
         if item not in refs:
             key='asset_'+str(len(refs))
             refs[item]=key
@@ -132,16 +132,16 @@ def encode(block, data):
 
 def save_set(obj,path,overwrite=False):
     if path.exists() and not overwrite:
-        raise ValueError('Název už existuje. Zvolte jiný nebo použijte Přepsat.')
+        raise ValueError('This name already exists. Choose another or use Overwrite.')
     if overwrite and not path.is_file():
-        raise ValueError('Vybraný preset už neexistuje.')
+        raise ValueError('The selected preset no longer exists.')
     if bpy.data.filepath and path.resolve()==Path(bpy.data.filepath).resolve():
-        raise ValueError('Nelze přepsat právě otevřený soubor.')
+        raise ValueError('Cannot overwrite the currently open file.')
     state=snapshot(obj)
     if not (state['global'].get('direct') or obj.active_material or
             any(getattr(obj.tsg_landscape,k) for k,_ in lm.LAYERS) or
             any(l.material for _,_,l in cm.all_layers(obj.tsg_landscape))):
-        raise ValueError('Nejprve přidejte materiál terénu.')
+        raise ValueError('Add a terrain material first.')
     created=[]
     temporary=path.with_name(uuid4().hex+'.blend')
     try:
@@ -153,7 +153,7 @@ def save_set(obj,path,overwrite=False):
         bpy.data.libraries.write(str(temporary),set(created),path_remap='ABSOLUTE',compress=True)
         with bpy.data.libraries.load(str(temporary)) as (lib,_):
             if not all(b.name in lib.collections for b in created):
-                raise ValueError('Uložení presetu selhalo. Původní soubor zůstává zachovaný.')
+                raise ValueError('Could not save the preset. The original file is intact.')
         os.replace(temporary,path)
     finally:
         for block in created:
@@ -166,12 +166,12 @@ def decode(block,scene,notices):
         if 'asset_id' in item:
             ref=block.get(item['asset_id'])
             if not isinstance(ref,(bpy.types.Material,bpy.types.Image)):
-                raise ValueError('Chybí materiál nebo obrázek v presetu.')
+                raise ValueError('A material or image is missing from the preset.')
             return ref
         if 'object_name' in item:
             obj=scene.objects.get(item['object_name'])
             if not obj:
-                notices.add('Znovu vyberte střed masky „'+item['object_name']+'“.')
+                notices.add('Reselect the mask center “'+item['object_name']+'”.')
             return obj
         return item
     return json.loads(block['tsg_material_set'],object_hook=rebind)
@@ -179,19 +179,19 @@ def decode(block,scene,notices):
 
 def read_set(path,scope,scene,notices):
     if not path.is_file():
-        raise ValueError('Vybraný preset už neexistuje.')
+        raise ValueError('The selected preset no longer exists.')
     zones=list(SLOTS) if scope=='all' else [scope]
     with bpy.data.libraries.load(str(path),link=False) as (source,dest):
         names=[]
         for zone in zones:
             matches=[n for n in source.collections if n.startswith(PREFIX+zone+'_')]
             if len(matches)!=1:
-                raise ValueError('Neplatný formát presetu materiálů.')
+                raise ValueError('Invalid material preset format.')
             names.extend(matches)
         dest.collections=names
     try:
         if not all(dest.collections):
-            raise ValueError('Některá část presetu chybí.')
+            raise ValueError('Part of the preset is missing.')
         return {zone:decode(block,scene,notices) for zone,block in zip(zones,dest.collections)}
     finally:
         for block in dest.collections:
@@ -231,7 +231,7 @@ def assign(obj,values,transitions,notices,rollback=False,*,mesh=False):
                 for key in FIELDS.get(zone,()):
                     if key not in data['inputs']: continue
                     if key in available: ops.set_input(mod,key,data['inputs'][key])
-                    else: notices.add('Část nastavení vyžaduje Upgrade Terrain.')
+                    else: notices.add('Some settings require Upgrade Terrain.')
     finally:
         cm._restoring.discard(obj.session_uid)
     return mix
@@ -278,7 +278,7 @@ def apply_set(context,path,scope,transitions):
                  if im.session_uid in new and im.source=='FILE' and not im.packed_file
                  and im.filepath and not os.path.isfile(bpy.path.abspath(im.filepath))]
         if missing:
-            raise ValueError('Chybí externí textura „'+missing[0]+'“. Obnovte soubor na původní cestě.')
+            raise ValueError('Missing external texture “'+missing[0]+'”. Restore the file at its original path.')
         restore_set(context,data,scope,transitions,notices)
     except Exception:
         release_unused(new)
@@ -301,7 +301,7 @@ def restore_set(context,data,scope,transitions,notices):
         entry=data[scope]
         if not any(entry['props'][k] for k in SLOTS[scope]) and not any(
                 layer['material'] for layer in entry.get('layers',())):
-            raise ValueError('Vybraná oblast v presetu neobsahuje materiál.')
+            raise ValueError('The selected preset region contains no material.')
     original_link=obj.material_slots[obj.active_material_index].link if obj.material_slots else None
     try:
         mix=assign(obj,data,transitions,notices)
@@ -338,15 +338,15 @@ def restore_set(context,data,scope,transitions,notices):
 
 class TSG_OT_material_set_files(bpy.types.Operator):
     bl_idname='object.tsg_material_set_files'
-    bl_label='Presety materiálů'
+    bl_label='Material Presets'
     action: EnumProperty(items=[
-        ('SAVE','Uložit jako nový','Uloží celou sadu včetně pořadí vrstev a nastavení'),
-        ('REPLACE','Přepsat','Nahradí celou uloženou sadu aktuálními materiály'),
-        ('RENAME','Přejmenovat','Přejmenuje vybranou sadu'),
-        ('REMOVE','Odebrat','Přesune sadu do podsložky Archiv'),
-        ('PICK','Vybrat','Pouze vybere preset v nabídce'),
-        ('FOLDER','Otevřít složku','Soubory presetů pro zálohu a přenos')])
-    title: StringProperty(name='Název',maxlen=71,options={'SKIP_SAVE'})
+        ('SAVE','Save as New','Save the entire set including layer order and settings'),
+        ('REPLACE','Overwrite','Replace the entire saved set with the current materials'),
+        ('RENAME','Rename','Rename the selected set'),
+        ('REMOVE','Remove','Move the set to the archive subfolder'),
+        ('PICK','Select','Only select the preset in the menu'),
+        ('FOLDER','Open Folder','Preset files for backup and transfer')])
+    title: StringProperty(name='Name',maxlen=71,options={'SKIP_SAVE'})
 
     @classmethod
     def description(cls,context,props):
@@ -357,8 +357,8 @@ class TSG_OT_material_set_files(bpy.types.Operator):
         if self.action in {'PICK','FOLDER'}:
             return self.execute(context)
         self.title='' if self.action=='SAVE' else wm.tsg_material_set
-        labels={'SAVE':'Uložit celou sadu','RENAME':'Přejmenovat preset',
-                'REPLACE':'Přepsat celou sadu','REMOVE':'Přesunout do archivu'}
+        labels={'SAVE':'Save Entire Set','RENAME':'Rename Preset',
+                'REPLACE':'Overwrite Entire Set','REMOVE':'Move to Archive'}
         return wm.invoke_props_dialog(self,width=345,title=labels[self.action],
                                       confirm_text=labels[self.action])
 
@@ -369,8 +369,8 @@ class TSG_OT_material_set_files(bpy.types.Operator):
         else:
             layout.label(text=self.title,icon='MATERIAL')
         if self.action in {'SAVE','REPLACE'}:
-            layout.label(text='Uloží se materiály všech oblastí.')
-            layout.label(text='Externí textury ponechte na disku.',icon='INFO')
+            layout.label(text='Materials from all regions will be saved.')
+            layout.label(text='Keep external textures on disk.',icon='INFO')
 
     def execute(self,context):
         wm=context.window_manager
@@ -381,24 +381,24 @@ class TSG_OT_material_set_files(bpy.types.Operator):
                 return bpy.ops.wm.path_open(filepath=str(directory(True)))
             if self.action in {'SAVE','REPLACE'}:
                 if not ops.has_landscape(obj):
-                    raise ValueError('Vyberte terén generátoru.')
+                    raise ValueError('Select a generated terrain.')
                 path=file_for(name,True)
                 save_set(obj,path,self.action=='REPLACE')
-                self.report({'INFO'},'Uložena sada „'+name+'“.')
+                self.report({'INFO'},'Saved set “'+name+'”.')
             elif self.action=='RENAME':
                 old=file_for(wm.tsg_material_set)
                 new=file_for(name)
                 if new.exists():
-                    raise ValueError('Tento název už existuje.')
+                    raise ValueError('This name already exists.')
                 old.rename(new)
             elif self.action=='REMOVE':
                 source=file_for(name)
-                archive=source.parent/'Archiv'
+                archive=source.parent/'Archive'
                 archive.mkdir(exist_ok=True)
                 source.rename(archive/(name+'_'+uuid4().hex[:8]+EXT))
                 name=''
             elif not file_for(name).is_file():
-                raise ValueError('Sada už neexistuje.')
+                raise ValueError('The set no longer exists.')
             wm.tsg_material_set=name
             if context.area: context.area.tag_redraw()
             return {'FINISHED'}
@@ -409,8 +409,8 @@ class TSG_OT_material_set_files(bpy.types.Operator):
 
 class TSG_OT_apply_material_set(bpy.types.Operator):
     bl_idname='object.tsg_apply_material_set'
-    bl_label='Použít preset'
-    bl_description='Načte zvolenou část do aktivního terénu. Vrátit lze pomocí Ctrl+Z'
+    bl_label='Apply Preset'
+    bl_description='Load the selected part onto the active terrain. Press Ctrl+Z to undo'
     bl_options={'UNDO'}
 
     @classmethod
@@ -424,24 +424,24 @@ class TSG_OT_apply_material_set(bpy.types.Operator):
             notices=apply_set(context,file_for(wm.tsg_material_set),
                               wm.tsg_material_scope,wm.tsg_material_transitions)
         except Exception as exc:
-            self.report({'ERROR'},'Preset se nepodařilo načíst. '+str(exc))
+            self.report({'ERROR'},'Could not load the preset. '+str(exc))
             return {'CANCELLED'}
         if notices:
             self.report({'WARNING'},' '.join(sorted(notices)))
         else:
-            self.report({'INFO'},'Použita sada „'+wm.tsg_material_set+'“.')
+            self.report({'INFO'},'Applied set “'+wm.tsg_material_set+'”.')
         return {'FINISHED'}
 
 
 class TSG_MT_material_sets(bpy.types.Menu):
-    bl_label='Presety materiálů'
+    bl_label='Material Presets'
     bl_idname='TSG_MT_material_sets'
 
     def draw(self,context):
         selected=context.window_manager.tsg_material_set
         items=names()
         if not items:
-            self.layout.label(text='Zatím žádné sady.')
+            self.layout.label(text='No sets yet.')
         for name in items:
             op=self.layout.operator('object.tsg_material_set_files',text=name,
                                     icon='CHECKMARK' if name==selected else 'MATERIAL',translate=False)
@@ -473,20 +473,20 @@ class TSG_PT_material_sets(bpy.types.Panel):
         def file_button(row,action,text,icon):
             row.operator('object.tsg_material_set_files',text=text,icon=icon).action=action
         row=layout.row(align=True)
-        row.menu('TSG_MT_material_sets',text=selected or 'Vybrat sadu…',icon='MATERIAL',translate=False)
+        row.menu('TSG_MT_material_sets',text=selected or 'Select Set…',icon='MATERIAL',translate=False)
         file_button(row,'FOLDER','','FILE_FOLDER')
         if selected:
             box=layout.box()
-            box.prop(wm,'tsg_material_scope',text='Načíst')
+            box.prop(wm,'tsg_material_scope',text='Load')
             if wm.tsg_material_scope not in {'water','road'}:
                 box.prop(wm,'tsg_material_transitions')
             row=box.row()
             row.scale_y=1.2
             row.operator('object.tsg_apply_material_set',icon='IMPORT')
         row=layout.row(align=True)
-        file_button(row,'SAVE','Uložit jako nový','ADD')
+        file_button(row,'SAVE','Save as New','ADD')
         if selected:
-            file_button(row,'REPLACE','Přepsat','FILE_REFRESH')
+            file_button(row,'REPLACE','Overwrite','FILE_REFRESH')
             file_button(row,'RENAME','','GREASEPENCIL')
             file_button(row,'REMOVE','','TRASH')
 
@@ -494,9 +494,9 @@ class TSG_PT_material_sets(bpy.types.Panel):
 def register_properties():
     wm=bpy.types.WindowManager
     wm.tsg_material_set=StringProperty(options={'SKIP_SAVE'})
-    wm.tsg_material_scope=EnumProperty(name='Načíst',items=SCOPE,default='all',options={'SKIP_SAVE'})
-    wm.tsg_material_transitions=BoolProperty(name='Včetně hranic oblastí',default=True,
-        description='Obnoví výšky, sklony a přechody materiálů. Vypněte pro ponechání hranic na cílovém terénu',
+    wm.tsg_material_scope=EnumProperty(name='Load',items=SCOPE,default='all',options={'SKIP_SAVE'})
+    wm.tsg_material_transitions=BoolProperty(name='Include Region Boundaries',default=True,
+        description='Restore material heights, slopes and transitions. Disable to keep the target terrain’s boundaries',
         options={'SKIP_SAVE'})
 
 

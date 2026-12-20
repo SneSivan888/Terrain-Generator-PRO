@@ -87,13 +87,13 @@ def _sample(context, obj, surface):
             result = bpy.ops.object.bake(type='EMIT', target='VERTEX_COLORS', use_clear=True,
                                          use_selected_to_active=False, use_cage=False)
         if 'FINISHED' not in result:
-            raise RuntimeError('Cycles nedokončil výpočet displacementu.')
+            raise RuntimeError('Cycles did not finish calculating displacement.')
         pixels = np.empty((len(mesh.vertices), 4), dtype=np.float32)
         attr.data.foreach_get('color', pixels.ravel())
         inv = np.array(obj.matrix_world.to_3x3().inverted(), dtype=np.float32)
         delta = pixels[:, :3] @ inv.T
         if not np.isfinite(delta).all():
-            raise ValueError('Materiál vrátil neplatné hodnoty displacementu.')
+            raise ValueError('The material returned invalid displacement values.')
         return delta
     finally:
         if attr is not None:
@@ -137,14 +137,14 @@ def convert(context, original, mode, levels, hide_source):
     from . import operators as ops, custom_materials as custom
     surface = original.active_material
     if mode == 'RELIEF' and not has_offset(surface):
-        raise ValueError('Chybí výstup Displacement. Zapojte výšku nebo aktivujte reliéf.')
+        raise ValueError('Missing Displacement output. Connect a height source or enable relief.')
     if mode == 'ADAPTIVE' and not (
             original.modifiers[-1].type == 'SUBSURF' and original.modifiers[-1].use_adaptive_subdivision):
-        raise ValueError('Nejprve zapněte Adaptive Subdivision.')
+        raise ValueError('Enable Adaptive Subdivision first.')
     if original.tsg_landscape.preview_mask:
-        raise ValueError('Nejprve ukončete náhled masky.')
+        raise ValueError('Exit mask preview first.')
     if custom.needs_refresh(original):
-        raise ValueError('Nejprve aktualizujte vrstvy pomocí Apply Materials.')
+        raise ValueError('Update the layers with Apply Materials first.')
     last = original.modifiers[-1]
     adaptive = last if last.type == 'SUBSURF' and last.use_adaptive_subdivision else None
     obj = mesh = copy = None
@@ -153,7 +153,7 @@ def convert(context, original, mode, levels, hide_source):
     try:
         mesh = ops._mesh_before_adaptive(original, context, adaptive)
         if not mesh.polygons:
-            raise ValueError('Terén nemá žádné plochy.')
+            raise ValueError('The terrain has no faces.')
         obj = bpy.data.objects.new(original.name + ' Mesh', mesh)
         context.collection.objects.link(obj)
         obj.matrix_world = original.matrix_world.copy()
@@ -170,7 +170,7 @@ def convert(context, original, mode, levels, hide_source):
         if surface:
             ids = [i for i, mat in enumerate(mesh.materials) if mat == surface]
             if not ids:
-                raise ValueError('Materiál terénu chybí na výstupní geometrii.')
+                raise ValueError('The output geometry is missing the terrain material.')
             obj.active_material_index = ids[0]
             copy = surface.copy()
             copy.name = surface.name + ' • Mesh'
@@ -226,7 +226,7 @@ def convert(context, original, mode, levels, hide_source):
 class TSG_OT_convert_mesh(bpy.types.Operator):
     bl_idname = 'object.tsg_convert_mesh'
     bl_label = 'Convert Terrain to Mesh'
-    bl_description = 'Vytvoří samostatný mesh. Původní generátor zachová jako zálohu'
+    bl_description = 'Create a separate mesh and keep the original generator as a backup'
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -243,7 +243,7 @@ class TSG_OT_convert_mesh(bpy.types.Operator):
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
         if obj.get('tsg_baked_peak', 1.) < 1e-8:
-            self.report({'WARNING'}, 'Mesh vytvořen, displacement je v odebraných bodech nulový.')
+            self.report({'WARNING'}, 'Mesh created. Displacement is zero at the sampled points.')
         else:
             self.report({'INFO'}, f'{obj.name} • {len(obj.data.vertices):,} vertices')
         return {'FINISHED'}
@@ -252,7 +252,7 @@ class TSG_OT_convert_mesh(bpy.types.Operator):
 class TSG_OT_return_generator(bpy.types.Operator):
     bl_idname = 'object.tsg_return_generator'
     bl_label = 'Back to Generator'
-    bl_description = 'Skryje kopii a znovu zobrazí původní upravitelný terén'
+    bl_description = 'Hide the copy and show the original editable terrain again'
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
