@@ -3,7 +3,7 @@
 ```toml
 schema_version = "1.0.0"
 id = "terrain_styles_53"
-version = "2.31.6"
+version = "2.31.7"
 name = "Terrain Styles Generator Pro"
 tagline = "Build layered terrain with editable paths and scatter masks"
 maintainer = "Terrain Styles contributors"
@@ -810,7 +810,11 @@ def _clone_tree(source, index, created, cache, stack, root=False, dimensions=Non
                 except (TypeError, ValueError):
                     pass
         if source_node.type == 'GROUP' and source_node.node_tree:
-            target.node_tree = _clone_tree(source_node.node_tree, index, created, cache, local_stack, dimensions=dimensions)
+            # Shoreline noise is in terrain meters, independent of layer tiling.
+            if source_node.get('tsg_wet_shoreline_shader'):
+                target.node_tree = source_node.node_tree
+            else:
+                target.node_tree = _clone_tree(source_node.node_tree, index, created, cache, local_stack, dimensions=dimensions)
         for name in ('texture_mapping', 'color_mapping', 'image_user'):
             if hasattr(source_node, name) and hasattr(target, name):
                 _copy_properties(getattr(source_node, name), getattr(target, name))
@@ -3072,7 +3076,7 @@ def add_mapping_port(tree: bpy.types.NodeTree, private: list, cache: dict) -> tu
     angle = next(s for s in inlet.outputs if s.identifier == rotation.identifier)
     map_texture_inputs(tree, scale, angle)
     for instance in list(tree.nodes):
-        if instance.type != 'GROUP' or not instance.node_tree:
+        if instance.type != 'GROUP' or not instance.node_tree or instance.get('tsg_wet_shoreline_shader'):
             continue
         source = instance.node_tree
         if source not in cache:
@@ -3115,7 +3119,7 @@ from math import radians
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty
 from . import landscape_masks as masks
-from . import layer_mapping, outcrop, custom_materials
+from . import layer_mapping, outcrop, custom_materials, wet_shoreline
 
 ROCK_LAYERS = (('outcrop', 'Rock Faces'), ('outcrop_foot', 'Talus / Foot'), ('outcrop_summit', 'Summit'))
 LAYERS = (('ground', 'Ground'), ('rock', 'Rock'), ('beach', 'Beach'),
@@ -3603,6 +3607,8 @@ def attach_outcrop(context, mat, settings, notices):
         group.links.new(mix.outputs[0], result.inputs['Surface'])
         group.links.new(relief, result.inputs['Relief'])
 
+        for private_tree in [*private, *cached.values()]:
+            wet_shoreline.prepare(private_tree)
         prev = set()
         for out in outputs:
             surface, disp = out.inputs['Surface'], out.inputs['Displacement']
@@ -3817,6 +3823,9 @@ def build(context, settings: TSG_PG_landscape, *, with_outcrop=False) -> tuple[b
             tree.links.new(offset, out.inputs['Displacement'])
         mat['tsg_custom_owner'] = settings.id_data
         custom_materials.finish_layers(settings.id_data, mat, out, private, masks_data, volume)
+        for private_tree in [tree, *private, *cached.values()]:
+            wet_shoreline.prepare(private_tree)
+        mat['tsg_wet_ready'] = True
         mat['tsg_stack_key'] = custom_materials.stack_key(settings)
         mat['tsg_native_height'] = True
         mat['tsg_lowground_ready'] = True
@@ -4353,6 +4362,7 @@ CLASSES=(TSG_OT_material_set_files,TSG_OT_apply_material_set,TSG_MT_material_set
 """Per-terrain procedural shader; tsg_height is in object-space units."""
 import bpy
 from .terrain_processes import SCREE_SHADER
+from . import wet_shoreline
 
 PALETTES = {
  'REALISTIC': [(0.,(.035,.12,.17,1)),(.18,(.52,.42,.25,1)),(.30,(.13,.28,.07,1)),(.58,(.28,.27,.23,1)),(.82,(.88,.91,.94,1))],
@@ -4464,6 +4474,8 @@ def create_material(style: str, preset: str = '') -> bpy.types.Material:
         union=make('ShaderNodeMath','Contours and hex grid',250,-850); union.operation='MAXIMUM'; l.new(hexline.outputs[0],union.inputs[0]); l.new(threshold.outputs[0],union.inputs[1])
         l.new(union.outputs[0],strength.inputs[0]); l.new(strength.outputs[0],shader.inputs['Emission Strength'])
         shader.inputs['Emission Color'].default_value=(.005,.65,1.,1.)
+    wet_shoreline.prepare(nt)
+    mat['tsg_wet_ready'] = True
     return mat
 
 def create_water_material() -> bpy.types.Material:
@@ -5065,7 +5077,7 @@ CLASSES=(MeshStyle,ApplyMesh,MeshPanel)
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Construct one self-contained Geometry Nodes graph per terrain object."""
 import bpy
-from . import dune_field, landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
+from . import wet_shoreline, dune_field, landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
 
 GRASS_GROUP = landscape_masks.GRASS
 STONE_GROUP = 'GeoScatter_Shore_Stones'
@@ -5095,7 +5107,7 @@ SOCKETS = [
  ('UV Rotation Z', 'NodeSocketFloat', 0., -62.832, 62.832)] + outcrop.SOCKETS + terrain_processes.SOCKETS + paint_masks.SOCKETS + landscape_masks.TEXTURE_LOWLAND + [
  ('Runoff Image', 'NodeSocketImage', None, None, None),
  ('Runoff Texture Strength', 'NodeSocketFloat', 1., 0., 1.),
- ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS + dune_field.SOCKETS
+ ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS + dune_field.SOCKETS + wet_shoreline.SOCKETS
 
 def input_ids(tree: bpy.types.NodeTree) -> dict[str, str]:
     return {s.name: s.identifier for s in tree.interface.items_tree if s.item_type == 'SOCKET' and s.in_out == 'INPUT'}
@@ -5107,6 +5119,10 @@ def _add_inputs(tree, specs):
             s.hide_in_modifier = True
         if default is not None: s.default_value = default
         if low is not None: s.min_value, s.max_value = low, high
+        if name in {'Wet Width', 'Patch Size'}:
+            s.subtype = 'DISTANCE'
+        if name in {'Wetness', 'Softness', 'Edge Variation', 'Darkening', 'Sheen'}:
+            s.subtype = 'FACTOR'
         if name == adaptive_topology.ROUNDING:
             s.subtype = 'FACTOR'
             s.description = 'Smooth subdivided slopes using neighboring heights. Zero preserves the original geometry'
@@ -5124,7 +5140,7 @@ def _add_inputs(tree, specs):
 
 def upgraded_group(old):
     """Preserve edits and socket identifiers on the preceding generator."""
-    if old.get('tsg_version') not in {19, 20, 21, 22}:
+    if old.get('tsg_version') not in {19, 20, 21, 22, 23}:
         return create_group()
     tree = old.copy()
     try:
@@ -5150,8 +5166,13 @@ def upgraded_group(old):
         if old.get('tsg_version') < 22:
             _add_inputs(tree, vegetation_edges.SOCKETS)
             vegetation_edges.attach(tree, control.outputs)
+        if old.get('tsg_version') < 23:
+            _add_inputs(tree, dune_field.SOCKETS)
+        _add_inputs(tree, wet_shoreline.SOCKETS)
+        wet_shoreline.attach(tree, control.outputs)
+        if old.get('tsg_version') == 23:
+            return tree
         # Keep the existing height branch and its socket identifiers intact.
-        _add_inputs(tree, dune_field.SOCKETS)
         for axis in 'XY':
             tree.interface.items_tree['Vertices ' + axis].max_value = dune_field.MAX_RESOLUTION
         targets = [link.to_node.inputs[0] for link in control.outputs['Height'].links
@@ -5411,6 +5432,7 @@ def create_group() -> bpy.types.NodeTree:
             if n != frame and n.label in labels:
                 location=n.location.copy(); n.parent=frame; n.location=location
     vegetation_edges.attach(tree, inp.outputs)
+    wet_shoreline.attach(tree, inp.outputs)
     return tree
 ```
 
@@ -5424,7 +5446,7 @@ import random
 from pathlib import Path
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
-from . import adaptive_topology, dune_field, nodes_builder, materials, presets, landscape_masks, layer_materials, pbr_maps, mesh_detail, vegetation
+from . import wet_shoreline, adaptive_topology, dune_field, nodes_builder, materials, presets, landscape_masks, layer_materials, pbr_maps, mesh_detail, vegetation
 
 def modifier(obj):
     if not obj: return None
@@ -5467,7 +5489,7 @@ def ensure_uv_layer(obj) -> None:
 
 MASK_NAMES = (landscape_masks.GRASS, landscape_masks.LOWGROUND)
 LEGACY_MASKS = (nodes_builder.STONE_GROUP, *landscape_masks.GROUPS)
-GENERATOR_VERSION = 23
+GENERATOR_VERSION = 24
 
 def ensure_scatter_groups(obj: bpy.types.Object) -> None:
     for name in MASK_NAMES:
@@ -5634,6 +5656,35 @@ class TSG_OT_random_seed(bpy.types.Operator):
                 set_input(modifier(obj), 'Seed', float(random.randrange(-9999,10000)))
             obj.update_tag(refresh={'OBJECT','DATA'}); return {'FINISHED'}
         except Exception as exc: self.report({'ERROR'},str(exc)); return {'CANCELLED'}
+
+class TSG_OT_prepare_shore(bpy.types.Operator):
+    bl_idname = 'object.tsg_prepare_shore'
+    bl_label = 'Prepare Wet Material'
+    bl_description = 'Add shoreline shading to a private copy of the active surface material'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        mod = modifier(obj)
+        return bool(mod and wet_shoreline.ENABLED in nodes_builder.input_ids(mod.node_group)
+                    and obj.active_material and not obj.active_material.get('tsg_wet_ready'))
+
+    def execute(self, context):
+        obj = context.active_object
+        original = obj.active_material
+        try:
+            mat = wet_shoreline.prepared_copy(original)
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        if obj.data.users > 1:
+            obj.material_slots[obj.active_material_index].link = 'OBJECT'
+        obj.active_material = mat
+        set_input(modifier(obj), 'Material', mat)
+        obj.update_tag(refresh={'OBJECT', 'DATA'})
+        return {'FINISHED'}
+
 
 class TSG_OT_upgrade(bpy.types.Operator):
     bl_idname='object.tsg_upgrade'; bl_label='Upgrade Terrain to Pro'; bl_description='Replace the old node group while keeping matching inputs and the existing surface material'; bl_options={'REGISTER','UNDO'}
@@ -6018,7 +6069,7 @@ class TSG_OT_load_heightmap(bpy.types.Operator, ImportHelper):
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
 
-CLASSES=(TSG_OT_load_heightmap,TSG_OT_generate,TSG_OT_style,TSG_OT_preset,TSG_OT_reset,TSG_OT_random_seed,TSG_OT_upgrade,
+CLASSES=(TSG_OT_load_heightmap,TSG_OT_generate,TSG_OT_style,TSG_OT_preset,TSG_OT_reset,TSG_OT_random_seed,TSG_OT_upgrade,TSG_OT_prepare_shore,
          TSG_OT_setup_surface_slot,TSG_OT_bake_copy,mesh_detail.TSG_OT_convert_mesh,mesh_detail.TSG_OT_return_generator,TSG_OT_apply_layers,TSG_OT_restore_surface,
          TSG_OT_adaptive_displacement,TSG_OT_apply_outcrop,TSG_OT_outcrop_shape,pbr_maps.TSG_OT_import_pbr)
 ```
@@ -7332,7 +7383,7 @@ class Planes:
 """Viewport panel directly exposes modifier inputs."""
 import bpy
 from . import adaptive_topology as topo
-from . import presets, dune_field
+from . import presets, dune_field, wet_shoreline
 from . import vegetation, mesh_detail, custom_materials, operators, nodes_builder, landscape_masks, layer_materials, road_tools, outcrop, paint_tools, paint_masks, asset_scatter
 
 
@@ -7401,7 +7452,7 @@ class TSG_PT_panel(bpy.types.Panel):
             return
         layout.label(text=obj.name, icon='OBJECT_DATA')
         if operators.TSG_OT_upgrade.poll(context):
-            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Dune Field', icon='FILE_REFRESH')
+            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Wet Shoreline', icon='FILE_REFRESH')
         preview = vegetation.preview_name(mod)
         if preview:
             title = preview.removeprefix('GeoScatter_')
@@ -7530,6 +7581,27 @@ class TSG_PT_water(bpy.types.Panel):
                     box.label(text='Water surface')
                     box.prop(shader.inputs['Base Color'],'default_value',text='Color')
                     box.prop(shader.inputs['Roughness'],'default_value',text='Roughness')
+
+        if wet_shoreline.ENABLED not in ids:
+            box.operator('object.tsg_upgrade', text='Upgrade Terrain for Wet Shoreline', icon='FILE_REFRESH')
+            return
+        head, body = box.panel('tsg_wet_shoreline', default_closed=True)
+        head.label(text='Wet Shoreline', icon='MOD_FLUID')
+        if body is None:
+            return
+        toggle = operators.socket(mod, wet_shoreline.ENABLED)
+        body.prop(toggle, 'value', text=wet_shoreline.ENABLED)
+        if not operators.socket(mod, 'Show Water').value:
+            body.label(text='Turn on Show Water to see wet banks.', icon='INFO')
+        mat = context.active_object.active_material
+        if toggle.value and mat and not mat.get('tsg_wet_ready'):
+            body.operator('object.tsg_prepare_shore', icon='MATERIAL')
+        settings = body.column(align=True)
+        settings.enabled = toggle.value
+        for key, *_ in wet_shoreline.SOCKETS[1:]:
+            settings.prop(getattr(mod.properties.inputs, ids[key]), 'value', text=key,
+                          slider=key not in {'Wet Width', 'Patch Size'})
+
 
 def menu_func(self, context):
     self.layout.operator('mesh.tsg_generate', text='Terrain Styles', icon='MESH_GRID')
@@ -7883,7 +7955,7 @@ class TSG_PT_scatter_masks(bpy.types.Panel):
         mod = operators.modifier(obj)
         updated = 'Grass Soft Rock' in nodes_builder.input_ids(mod.node_group)
         if not updated:
-            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Dune Field', icon='FILE_REFRESH')
+            layout.operator('object.tsg_upgrade', text='Upgrade Terrain', icon='FILE_REFRESH')
         if not vegetation.ready(mod):
             return
         current = vegetation.preview_name(mod)
@@ -8570,4 +8642,236 @@ def attach(tree, controls):
     bounded = calc('MINIMUM', 'Bounded Grass noise', 15, 1., mix_noise(GRASS, patches))
     density = calc('MULTIPLY', 'Grass density', 16, bounded, controls['Grass Density'])
     plug(calc('MULTIPLY', 'Final Grass', 17, grass, density), attr(masks.GRASS).inputs['Value'])
+```
+
+## wet_shoreline.py
+
+```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Measure shoreline distance in terrain space and shade the drying edge per pixel."""
+import bpy
+from . import landscape_masks
+
+ENABLED = 'Enable Wet Shoreline'
+SOCKETS = [
+    (ENABLED, 'NodeSocketBool', False, None, None),
+    ('Wetness', 'NodeSocketFloat', .88, 0., 1.),
+    ('Wet Width', 'NodeSocketFloat', .85, .001, 1000.),
+    ('Softness', 'NodeSocketFloat', .92, .01, 1.),
+    ('Edge Variation', 'NodeSocketFloat', .74, 0., 1.),
+    ('Patch Size', 'NodeSocketFloat', 1.1, .001, 1000.),
+    ('Darkening', 'NodeSocketFloat', .69, 0., 1.),
+    ('Sheen', 'NodeSocketFloat', .82, 0., 1.),
+]
+PROFILE = 'tsg_wet_profile'
+RESPONSE = 'tsg_wet_response'
+SHADER = 'tsg_wet_shoreline_shader'
+
+
+def attach(tree, controls):
+    """Insert a bypassable branch before shading, after all terrain deformation."""
+    new, plug, calc, _, choose, section = landscape_masks.mask_tools(tree)
+    section('Wet Shoreline • Waterline samples', (3400, -20800))
+    shade = next(n for n in tree.nodes if n.bl_idname == 'GeometryNodeSetShadeSmooth'
+                 and n.label == 'Smooth normals')
+    port = shade.inputs['Geometry']
+    surface = port.links[0].from_socket
+    # Sample the refined surface before it carries all the scatter attributes.
+    base = next(n for n in tree.nodes if n.bl_idname == 'GeometryNodeStoreNamedAttribute'
+                and n.inputs['Name'].default_value == 'tsg_height').inputs['Geometry'].links[0].from_socket
+    level = controls['Water Level']
+    edge = new('GeometryNodeInputMeshEdgeVertices', 'Edge endpoints', 0)
+    a, b = edge.outputs['Position 1'], edge.outputs['Position 2']
+
+    def split(title, col, vector):
+        node = new('ShaderNodeSeparateXYZ', title, col)
+        plug(vector, node.inputs[0])
+        return node.outputs
+
+    def vector(op, title, col, *values):
+        node = new('ShaderNodeVectorMath', title, col)
+        node.operation = op
+        for socket, value in zip(node.inputs, values):
+            plug(value, socket)
+        return node.outputs[0]
+
+    za, zb = split('First endpoint', 1, a)['Z'], split('Second endpoint', 1, b)['Z']
+    # Interpolate the actual intersection, not the midpoint or nearest wet vertex.
+    below_a = calc('LESS_THAN', 'First end submerged', 2, za, level)
+    below_b = calc('LESS_THAN', 'Second end submerged', 2, zb, level)
+    crossing = calc('ABSOLUTE', 'Crosses water', 4,
+                    calc('SUBTRACT', 'Change of side', 3, below_a, below_b))
+    fraction = calc('DIVIDE', 'Fraction along edge', 3,
+                    calc('SUBTRACT', 'Rise to water', 2, level, za),
+                    calc('SUBTRACT', 'Edge rise', 2, zb, za))
+    delta = vector('SUBTRACT', 'Edge direction', 3, b, a)
+    hit = vector('MULTIPLY_ADD', 'Waterline intersection', 4, delta, fraction, a)
+    xy = split('Waterline coordinates', 5, hit)
+    for axis in 'XY':
+        size = calc('MULTIPLY', 'Water size ' + axis, 4,
+                    controls['Size ' + axis], controls['Water Scale ' + axis])
+        inside = calc('LESS_THAN', 'Inside water ' + axis, 7,
+                      calc('ABSOLUTE', 'Distance from center ' + axis, 6, xy[axis]),
+                      calc('MULTIPLY', 'Water half extent ' + axis, 6, size, .5))
+        crossing = calc('MULTIPLY', 'Within bounds ' + axis, 8, crossing, inside)
+    points = new('GeometryNodeMeshToPoints', 'Shoreline samples', 9)
+    points.mode = 'EDGES'
+    plug(base, points.inputs['Mesh'])
+    plug(crossing, points.inputs['Selection'])
+    plug(hit, points.inputs['Position'])
+    vertices = new('GeometryNodePointsToVertices', 'Waterline vertices', 10)
+    plug(points.outputs[0], vertices.inputs['Points'])
+    proximity = new('GeometryNodeProximity', 'Distance to the waterline', 11)
+    proximity.target_element = 'POINTS'
+    plug(vertices.outputs[0], proximity.inputs['Geometry'])
+
+    # Signed distances interpolate through zero on faces spanning the shore.
+    position = new('GeometryNodeInputPosition', 'Terrain position', 10)
+    z = split('Land height', 11, position.outputs[0])['Z']
+    below = calc('LESS_THAN', 'Under water', 12, z, level)
+    distance = calc('DIVIDE', 'Distance in band widths', 12, proximity.outputs['Distance'], controls['Wet Width'])
+    signed = choose('Signed shore distance', 14, below, distance,
+                    calc('MULTIPLY', 'Below water', 13, distance, -1.))
+    # A reduced water plane must not leave a stripe wherever dry land crosses
+    # the same elevation outside the plane.
+    footprint = next(n.outputs[0] for n in tree.nodes if n.label == 'Water footprint')
+    strength = calc('MULTIPLY', 'Wet only with a shoreline', 12, controls['Wetness'], proximity.outputs['Is Valid'])
+    strength = calc('MULTIPLY', 'Limit to water footprint', 13, strength, footprint)
+    # Two vector attributes keep the shader independent of material sharing and
+    # allow the material to work on a converted mesh without object drivers.
+    fields = {
+        PROFILE: (signed, controls['Edge Variation'], calc('DIVIDE', 'Frequency', 13, 1., controls['Patch Size'])),
+        RESPONSE: (controls['Softness'], calc('MULTIPLY', 'Tint', 13, strength, controls['Darkening']),
+                   calc('MULTIPLY', 'Shine', 13, strength, controls['Sheen'])),
+    }
+    prev = surface
+    for i, (name, values) in enumerate(fields.items()):
+        packed = new('ShaderNodeCombineXYZ', name, 15)
+        for socket, value in zip(packed.inputs, values):
+            plug(value, socket)
+        store = new('GeometryNodeStoreNamedAttribute', name, 16 + i)
+        store.data_type, store.domain = 'FLOAT_VECTOR', 'POINT'
+        store.inputs['Name'].default_value = name
+        plug(packed.outputs[0], store.inputs['Value'])
+        plug(prev, store.inputs['Geometry'])
+        prev = store.outputs[0]
+    active = calc('MULTIPLY', 'Visible water and wet banks', 16, controls['Show Water'], controls[ENABLED])
+    switch = new('GeometryNodeSwitch', 'Wet Shoreline', 18)
+    switch.input_type = 'GEOMETRY'
+    plug(active, switch.inputs['Switch'])
+    plug(surface, switch.inputs['False'])
+    plug(prev, switch.inputs['True'])
+    plug(switch.outputs[0], port)
+
+
+def _shader():
+    """A shared, stateless PBR adjustment. Absent attributes leave both inputs intact."""
+    for group in bpy.data.node_groups:
+        if group.get(SHADER) and not group.library:
+            return group
+    tree = bpy.data.node_groups.new('TSG • Wet Shoreline', 'ShaderNodeTree')
+    for direction in ('INPUT', 'OUTPUT'):
+        for name, kind in (('Base Color', 'NodeSocketColor'), ('Roughness', 'NodeSocketFloat')):
+            tree.interface.new_socket(name=name, in_out=direction, socket_type=kind)
+    new, plug, calc, ramp, _, section = landscape_masks.mask_tools(tree)
+    section('Wet Shoreline • Damp sand and surface reflections', (0, 0))
+
+    def unpack(name):
+        attr = new('ShaderNodeAttribute', name, 0)
+        attr.attribute_name = name
+        xyz = new('ShaderNodeSeparateXYZ', name, 1)
+        plug(attr.outputs['Vector'], xyz.inputs[0])
+        return xyz.outputs
+
+    distance, variation, frequency = unpack(PROFILE)
+    softness, dark, sheen = unpack(RESPONSE)
+    noise = new('ShaderNodeTexNoise', 'Uneven drying edge', 2)
+    plug(new('ShaderNodeTexCoord', 'Local terrain space', 1).outputs['Object'], noise.inputs['Vector'])
+    plug(frequency, noise.inputs['Scale'])
+    noise.inputs['Detail'].default_value = 5.
+    noise.inputs['Roughness'].default_value = .64
+    centered = calc('SUBTRACT', 'Center patches', 3, noise.outputs['Fac'], .5)
+    warp = calc('MULTIPLY', 'Adjust variation', 4, centered, variation)
+    # Vary the width rather than shifting the waterline. The bounded multiplier
+    # keeps the contact strip wet and prevents distant patches.
+    depth = calc('MULTIPLY', 'Patch depth', 5, warp, 2.8)
+    scale = calc('MAXIMUM', 'Bound variation', 7, .5, calc('ADD', 'Even band at zero', 6, 1., depth))
+    edge = calc('MULTIPLY', 'Irregular distance', 8, calc('ABSOLUTE', 'Both banks', 7, distance), scale)
+    softness = calc('MAXIMUM', 'Valid fade without attributes', 7, .01, softness)
+    mask = ramp('Fade to dry', 9, edge, calc('SUBTRACT', 'Full wet region', 8, 1., softness), 1., True)
+    mask.node.interpolation_type = 'SMOOTHERSTEP'
+    tint = calc('MULTIPLY', 'Wet tint', 10, mask, dark)
+    film = calc('MULTIPLY', 'Narrow reflections', 10, mask, mask)
+    gloss = calc('MULTIPLY', 'Smoother near water', 11, film, sheen)
+    dry = new('NodeGroupInput', 'Original surface', 11).outputs
+    mix = new('ShaderNodeMixRGB', 'Darken original albedo', 12)
+    plug(tint, mix.inputs[0])
+    plug(dry['Base Color'], mix.inputs[1])
+    mix.inputs[2].default_value = (0., 0., 0., 1.)
+    rough = calc('MULTIPLY', 'Retain texture detail', 13, dry['Roughness'],
+                 calc('SUBTRACT', 'Roughness multiplier', 12, 1., gloss))
+    out = new('NodeGroupOutput', 'Wet surface', 14)
+    plug(mix.outputs[0], out.inputs['Base Color'])
+    plug(rough, out.inputs['Roughness'])
+    tree[SHADER] = True
+    return tree
+
+
+def prepare(tree):
+    """Only call on generated materials and private copies of layer graphs."""
+    count = 0
+    for bsdf in list(tree.nodes):
+        if bsdf.type not in {'BSDF_PRINCIPLED', 'BSDF_DIFFUSE'}:
+            continue
+        color = bsdf.inputs['Base Color' if bsdf.type == 'BSDF_PRINCIPLED' else 'Color']
+        if color.is_linked and color.links[0].from_node.get(SHADER):
+            continue
+        node = tree.nodes.new('ShaderNodeGroup')
+        node.node_tree = _shader()
+        node[SHADER] = True
+        node.parent = bsdf.parent
+        node.location = (bsdf.location.x - 210, bsdf.location.y - 100)
+        node.label = 'Wet Shoreline'
+        for i, socket in enumerate((color, bsdf.inputs['Roughness'])):
+            if socket.is_linked:
+                tree.links.new(socket.links[0].from_socket, node.inputs[i])
+            else:
+                node.inputs[i].default_value = socket.default_value
+            tree.links.new(node.outputs[i], socket)
+        count += 1
+    return count
+
+
+def prepared_copy(source):
+    """Support older scenes and external materials without changing shared graphs."""
+    from . import layer_mapping
+    mat = source.copy()
+    copies = {}
+
+    def visit(tree):
+        count = prepare(tree)
+        for node in list(tree.nodes):
+            if node.type != 'GROUP' or not node.node_tree or node.get(SHADER):
+                continue
+            original = node.node_tree
+            if original not in copies:
+                child = copies[original] = original.copy()
+                child.use_fake_user = False
+                child.use_extra_user = False
+                child['tsg_mapping_copy'] = True
+                count += visit(child)
+            node.node_tree = copies[original]
+        return count
+
+    try:
+        if not mat.node_tree or not visit(mat.node_tree):
+            raise ValueError('Wet Shoreline needs a Principled BSDF or Diffuse BSDF surface')
+        # Keep the original material available after saving and reopening the file.
+        mat['tsg_wet_source'] = source
+        mat['tsg_wet_ready'] = True
+        return mat
+    except Exception:
+        bpy.data.materials.remove(mat)
+        layer_mapping.remove_unused_groups(copies.values())
+        raise
 ```

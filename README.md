@@ -19,14 +19,13 @@
 Shape a mountain range, draw a road through a valley, or raise the water until the peaks become islands. **Terrain Generator PRO** uses Blender’s Geometry Nodes to keep the landscape editable as you refine its shape, layer materials and place vegetation.
 
 <!-- release-highlights:start -->
-## What’s new in 2.31.6
+## What’s new in 2.31.7
 
-- **Dune Field** is now available in **Styles &amp; Presets**. Apply it to a terrain without changing its size or grid resolution. For older terrains, click **Upgrade Terrain** first.
-- Use **Add → Mesh → Dune Field** to create a 200 m square sand landscape with a 512 × 512 grid at the 3D cursor.
-- Shape ridges with wind direction, stretch, bend and crest smoothness. Add ripples and surface detail under **Fine Geometry**.
-- Open an object from the standalone Dune Field 1.0.0 add-on to edit its original controls in the **Terrain** sidebar.
+- Enable **Water → Wet Shoreline** to darken terrain at the waterline and give it a soft, reflective edge. The damp band follows changes to **Water Level**.
+- Use **Wetness**, **Wet Width** and **Softness** to control the fade. Adjust **Edge Variation** and **Patch Size** for an uneven edge, then tune **Darkening** and **Sheen** independently.
+- Wet Shoreline starts off. For older scenes, click **Upgrade Terrain**, then **Prepare Wet Material** if prompted to shade a private copy of the surface.
 
-[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.31.6)
+[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.31.7)
 <!-- release-highlights:end -->
 
 ## Quick start
@@ -87,6 +86,6 @@ Turn on **Show Water** and enable **Water → Wet Shoreline**. Raise the water l
 
 ## Project
 
-- Current version: 2.31.6
+- Current version: 2.31.7
 - Developed by **Ivan Sanek** for Blender 5.3 using Python and Geometry Nodes
 - [GPL-3.0-or-later](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/LICENSE.txt) · [Build and release guide](docs/RELEASING.md)
