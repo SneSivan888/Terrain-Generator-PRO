@@ -28,6 +28,68 @@ def test_terrain(bpy, addon):
         print(f"{option.name} produced {len(mesh.polygons)} faces", flush=True)
 
 
+def test_wet_shoreline(bpy, addon):
+    """Use a real preset, including its material and optional water geometry."""
+    ops = addon.operators
+    terrain = bpy.context.active_object
+    mod = ops.modifier(terrain)
+    assert bpy.ops.object.tsg_preset(choice="ISLANDS") == {"FINISHED"}
+    assert not ops.socket(mod, "Enable Wet Shoreline").value
+    shader = next(n for n in terrain.active_material.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    for port in ("Base Color", "Roughness"):
+        assert shader.inputs[port].links[0].from_node.get("tsg_wet_shoreline_shader")
+
+    def evaluate(**changes):
+        for name, value in changes.items():
+            ops.set_input(mod, name.replace("_", " "), value)
+        terrain.update_tag()
+        return terrain.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+
+    def distances(mesh):
+        return [v.vector.x for v in mesh.attributes["tsg_wet_profile"].data]
+
+    def response(mesh):
+        return [v.vector.y for v in mesh.attributes["tsg_wet_response"].data]
+
+    dry = evaluate()
+    vertices = [tuple(v.co) for v in dry.vertices]
+    assert "tsg_wet_profile" not in dry.attributes
+    wet = evaluate(Enable_Wet_Shoreline=True, Wet_Width=1.)
+    assert vertices == [tuple(v.co) for v in wet.vertices]
+    assert max(response(wet)) > 0.
+    original = distances(wet)
+    assert min(original) < 0. < max(original)
+    wider = distances(evaluate(Wet_Width=2.))
+    assert all(abs(a - 2 * b) < 1e-5 for a, b in zip(original, wider))
+    assert wider != distances(evaluate(Water_Level=.35))
+    cropped = evaluate(Water_Scale_X=.5)
+    limit = ops.socket(mod, "Size X").value / 4
+    assert all(w == 0 for v, w in zip(cropped.vertices, response(cropped)) if abs(v.co.x) > limit + .001)
+    assert max(response(evaluate(Wetness=0.))) == 0.
+    assert max(response(evaluate(Wetness=1., Water_Level=-100.))) == 0.
+    assert max(response(evaluate(Water_Level=100.))) == 0.
+    assert "tsg_wet_profile" not in evaluate(Show_Water=False).attributes
+    # Applying custom layers should wet the private copy and leave the artist's
+    # source material and its linked color texture intact.
+    source = bpy.data.materials.new("Shore test sand")
+    nodes = source.node_tree.nodes
+    dry_shader = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
+    noise = nodes.new("ShaderNodeTexNoise")
+    source.node_tree.links.new(noise.outputs["Color"], dry_shader.inputs["Base Color"])
+    layer = terrain.tsg_landscape.beach_stack.layers.add()
+    layer.uid = "shore-test"
+    layer.material = source
+    assert bpy.ops.object.tsg_apply_layers() == {"FINISHED"}
+    assert dry_shader.inputs["Base Color"].links[0].from_node == noise
+    private = next(n.node_tree for n in terrain.active_material.node_tree.nodes
+                   if n.get("layer_uid") == layer.uid and n.get("tsg_custom_role") == "source_shader")
+    wet_shader = next(n for n in private.nodes if n.type == "BSDF_PRINCIPLED")
+    tint = wet_shader.inputs["Base Color"].links[0].from_node
+    assert tint.get("tsg_wet_shoreline_shader")
+    assert tint.inputs["Base Color"].links[0].from_node.type == "TEX_NOISE"
+    print("Wet Shoreline controls, water footprint, dry fallback and material layers passed", flush=True)
+
+
 def test_dunes(bpy, addon):
     ops = addon.operators
     assert bpy.ops.mesh.tsg_generate(dunes=True) == {"FINISHED"}
@@ -74,6 +136,7 @@ def check(archive, directory):
     addon.register()
     try:
         test_terrain(bpy, addon)
+        test_wet_shoreline(bpy, addon)
         test_dunes(bpy, addon)
     finally:
         addon.unregister()

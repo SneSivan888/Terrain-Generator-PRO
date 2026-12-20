@@ -2,6 +2,7 @@
 """Per-terrain procedural shader; tsg_height is in object-space units."""
 import bpy
 from .terrain_processes import SCREE_SHADER
+from . import wet_shoreline
 
 PALETTES = {
  'REALISTIC': [(0.,(.035,.12,.17,1)),(.18,(.52,.42,.25,1)),(.30,(.13,.28,.07,1)),(.58,(.28,.27,.23,1)),(.82,(.88,.91,.94,1))],
@@ -113,6 +114,8 @@ def create_material(style: str, preset: str = '') -> bpy.types.Material:
         union=make('ShaderNodeMath','Contours and hex grid',250,-850); union.operation='MAXIMUM'; l.new(hexline.outputs[0],union.inputs[0]); l.new(threshold.outputs[0],union.inputs[1])
         l.new(union.outputs[0],strength.inputs[0]); l.new(strength.outputs[0],shader.inputs['Emission Strength'])
         shader.inputs['Emission Color'].default_value=(.005,.65,1.,1.)
+    wet_shoreline.prepare(nt)
+    mat['tsg_wet_ready'] = True
     return mat
 
 def create_water_material() -> bpy.types.Material:

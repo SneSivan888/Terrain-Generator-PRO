@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Construct one self-contained Geometry Nodes graph per terrain object."""
 import bpy
-from . import dune_field, landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
+from . import wet_shoreline, dune_field, landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
 
 GRASS_GROUP = landscape_masks.GRASS
 STONE_GROUP = 'GeoScatter_Shore_Stones'
@@ -31,7 +31,7 @@ SOCKETS = [
  ('UV Rotation Z', 'NodeSocketFloat', 0., -62.832, 62.832)] + outcrop.SOCKETS + terrain_processes.SOCKETS + paint_masks.SOCKETS + landscape_masks.TEXTURE_LOWLAND + [
  ('Runoff Image', 'NodeSocketImage', None, None, None),
  ('Runoff Texture Strength', 'NodeSocketFloat', 1., 0., 1.),
- ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS + dune_field.SOCKETS
+ ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS + dune_field.SOCKETS + wet_shoreline.SOCKETS
 
 def input_ids(tree: bpy.types.NodeTree) -> dict[str, str]:
     return {s.name: s.identifier for s in tree.interface.items_tree if s.item_type == 'SOCKET' and s.in_out == 'INPUT'}
@@ -43,6 +43,10 @@ def _add_inputs(tree, specs):
             s.hide_in_modifier = True
         if default is not None: s.default_value = default
         if low is not None: s.min_value, s.max_value = low, high
+        if name in {'Wet Width', 'Patch Size'}:
+            s.subtype = 'DISTANCE'
+        if name in {'Wetness', 'Softness', 'Edge Variation', 'Darkening', 'Sheen'}:
+            s.subtype = 'FACTOR'
         if name == adaptive_topology.ROUNDING:
             s.subtype = 'FACTOR'
             s.description = 'Smooth subdivided slopes using neighboring heights. Zero preserves the original geometry'
@@ -60,7 +64,7 @@ def _add_inputs(tree, specs):
 
 def upgraded_group(old):
     """Preserve edits and socket identifiers on the preceding generator."""
-    if old.get('tsg_version') not in {19, 20, 21, 22}:
+    if old.get('tsg_version') not in {19, 20, 21, 22, 23}:
         return create_group()
     tree = old.copy()
     try:
@@ -86,8 +90,13 @@ def upgraded_group(old):
         if old.get('tsg_version') < 22:
             _add_inputs(tree, vegetation_edges.SOCKETS)
             vegetation_edges.attach(tree, control.outputs)
+        if old.get('tsg_version') < 23:
+            _add_inputs(tree, dune_field.SOCKETS)
+        _add_inputs(tree, wet_shoreline.SOCKETS)
+        wet_shoreline.attach(tree, control.outputs)
+        if old.get('tsg_version') == 23:
+            return tree
         # Keep the existing height branch and its socket identifiers intact.
-        _add_inputs(tree, dune_field.SOCKETS)
         for axis in 'XY':
             tree.interface.items_tree['Vertices ' + axis].max_value = dune_field.MAX_RESOLUTION
         targets = [link.to_node.inputs[0] for link in control.outputs['Height'].links
@@ -347,4 +356,5 @@ def create_group() -> bpy.types.NodeTree:
             if n != frame and n.label in labels:
                 location=n.location.copy(); n.parent=frame; n.location=location
     vegetation_edges.attach(tree, inp.outputs)
+    wet_shoreline.attach(tree, inp.outputs)
     return tree

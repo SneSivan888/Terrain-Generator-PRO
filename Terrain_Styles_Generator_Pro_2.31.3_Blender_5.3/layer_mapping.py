@@ -102,7 +102,7 @@ def add_mapping_port(tree: bpy.types.NodeTree, private: list, cache: dict) -> tu
     angle = next(s for s in inlet.outputs if s.identifier == rotation.identifier)
     map_texture_inputs(tree, scale, angle)
     for instance in list(tree.nodes):
-        if instance.type != 'GROUP' or not instance.node_tree:
+        if instance.type != 'GROUP' or not instance.node_tree or instance.get('tsg_wet_shoreline_shader'):
             continue
         source = instance.node_tree
         if source not in cache:

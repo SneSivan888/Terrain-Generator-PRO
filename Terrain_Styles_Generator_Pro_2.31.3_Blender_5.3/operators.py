@@ -5,7 +5,7 @@ import random
 from pathlib import Path
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
-from . import adaptive_topology, dune_field, nodes_builder, materials, presets, landscape_masks, layer_materials, pbr_maps, mesh_detail, vegetation
+from . import wet_shoreline, adaptive_topology, dune_field, nodes_builder, materials, presets, landscape_masks, layer_materials, pbr_maps, mesh_detail, vegetation
 
 def modifier(obj):
     if not obj: return None
@@ -48,7 +48,7 @@ def ensure_uv_layer(obj) -> None:
 
 MASK_NAMES = (landscape_masks.GRASS, landscape_masks.LOWGROUND)
 LEGACY_MASKS = (nodes_builder.STONE_GROUP, *landscape_masks.GROUPS)
-GENERATOR_VERSION = 23
+GENERATOR_VERSION = 24
 
 def ensure_scatter_groups(obj: bpy.types.Object) -> None:
     for name in MASK_NAMES:
@@ -215,6 +215,35 @@ class TSG_OT_random_seed(bpy.types.Operator):
                 set_input(modifier(obj), 'Seed', float(random.randrange(-9999,10000)))
             obj.update_tag(refresh={'OBJECT','DATA'}); return {'FINISHED'}
         except Exception as exc: self.report({'ERROR'},str(exc)); return {'CANCELLED'}
+
+class TSG_OT_prepare_shore(bpy.types.Operator):
+    bl_idname = 'object.tsg_prepare_shore'
+    bl_label = 'Prepare Wet Material'
+    bl_description = 'Add shoreline shading to a private copy of the active surface material'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        mod = modifier(obj)
+        return bool(mod and wet_shoreline.ENABLED in nodes_builder.input_ids(mod.node_group)
+                    and obj.active_material and not obj.active_material.get('tsg_wet_ready'))
+
+    def execute(self, context):
+        obj = context.active_object
+        original = obj.active_material
+        try:
+            mat = wet_shoreline.prepared_copy(original)
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        if obj.data.users > 1:
+            obj.material_slots[obj.active_material_index].link = 'OBJECT'
+        obj.active_material = mat
+        set_input(modifier(obj), 'Material', mat)
+        obj.update_tag(refresh={'OBJECT', 'DATA'})
+        return {'FINISHED'}
+
 
 class TSG_OT_upgrade(bpy.types.Operator):
     bl_idname='object.tsg_upgrade'; bl_label='Upgrade Terrain to Pro'; bl_description='Replace the old node group while keeping matching inputs and the existing surface material'; bl_options={'REGISTER','UNDO'}
@@ -599,6 +628,6 @@ class TSG_OT_load_heightmap(bpy.types.Operator, ImportHelper):
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
 
-CLASSES=(TSG_OT_load_heightmap,TSG_OT_generate,TSG_OT_style,TSG_OT_preset,TSG_OT_reset,TSG_OT_random_seed,TSG_OT_upgrade,
+CLASSES=(TSG_OT_load_heightmap,TSG_OT_generate,TSG_OT_style,TSG_OT_preset,TSG_OT_reset,TSG_OT_random_seed,TSG_OT_upgrade,TSG_OT_prepare_shore,
          TSG_OT_setup_surface_slot,TSG_OT_bake_copy,mesh_detail.TSG_OT_convert_mesh,mesh_detail.TSG_OT_return_generator,TSG_OT_apply_layers,TSG_OT_restore_surface,
          TSG_OT_adaptive_displacement,TSG_OT_apply_outcrop,TSG_OT_outcrop_shape,pbr_maps.TSG_OT_import_pbr)

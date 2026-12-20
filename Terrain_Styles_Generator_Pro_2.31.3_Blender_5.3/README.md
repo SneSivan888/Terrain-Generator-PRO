@@ -36,6 +36,26 @@ Draw a curve over the visible surface or select an existing Bézier, NURBS or Po
 
 Use a rock outcrop to add a formation to existing terrain. Adjust the wall, base and summit materials independently. For a ridge, draw a curve to guide its shape. Set the water level before tuning beach width, seabed depth and shoreline transitions. The water material and the terrain below it are separate.
 
+### Wet Shoreline
+
+Select your terrain, open **Water**, and turn on **Show Water**. Set **Water Level** so the surface intersects the terrain. Expand **Wet Shoreline**, turn on **Enable Wet Shoreline**, and switch to Material Preview or Rendered shading.
+
+The damp band follows the waterline on land and in the shallows. It leaves beach coverage, scatter weights and terrain geometry unchanged. The effect starts off. For an older generator, click **Upgrade Terrain** first. If **Prepare Wet Material** appears, click it once to add the effect to a copy of the active material.
+
+| Control | Effect |
+| --- | --- |
+| Wetness | Overall strength. Set to zero for a dry comparison. |
+| Wet Width | Distance from the waterline in local terrain units before edge variation. |
+| Softness | Fraction of the band that fades out. High values give a gradual transition. |
+| Edge Variation | Breaks up the drying edge. Zero gives an even band. |
+| Patch Size | Size of the irregular patches in local terrain units. |
+| Darkening | Reduces the brightness of the existing surface color. |
+| Sheen | Reduces roughness most strongly at the waterline. Use a Principled BSDF for reflections. |
+
+For a sandy beach, start with **Wet Width** at 0.85 m and **Softness** at 0.92. Increase **Patch Size** for broader patches. If a narrow shoreline looks angular, increase **Vertices X/Y**. The waterline is sampled where mesh edges cross the water plane, before render-time displacement.
+
+The effect adjusts Principled BSDF and Diffuse BSDF colors and roughness in generated materials and private layer copies. It preserves normal and displacement maps. Other shader types keep their original shading. After editing a source material, click **Apply Materials** to refresh its layers.
+
 ## Custom materials
 
 Select a region, add a layer and choose a node material. Later layers cover earlier layers. Use **Solo** to inspect one material across the region, or **Mask Preview** to inspect its coverage. Exit preview and click **Apply Materials** after editing. Manual changes to generated shaders can be lost when layers are rebuilt.

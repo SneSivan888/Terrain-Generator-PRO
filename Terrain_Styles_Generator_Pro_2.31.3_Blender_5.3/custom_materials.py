@@ -180,7 +180,11 @@ def _clone_tree(source, index, created, cache, stack, root=False, dimensions=Non
                 except (TypeError, ValueError):
                     pass
         if source_node.type == 'GROUP' and source_node.node_tree:
-            target.node_tree = _clone_tree(source_node.node_tree, index, created, cache, local_stack, dimensions=dimensions)
+            # Shoreline noise is in terrain meters, independent of layer tiling.
+            if source_node.get('tsg_wet_shoreline_shader'):
+                target.node_tree = source_node.node_tree
+            else:
+                target.node_tree = _clone_tree(source_node.node_tree, index, created, cache, local_stack, dimensions=dimensions)
         for name in ('texture_mapping', 'color_mapping', 'image_user'):
             if hasattr(source_node, name) and hasattr(target, name):
                 _copy_properties(getattr(source_node, name), getattr(target, name))

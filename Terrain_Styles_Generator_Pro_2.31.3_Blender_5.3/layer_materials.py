@@ -5,7 +5,7 @@ from math import radians
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty
 from . import landscape_masks as masks
-from . import layer_mapping, outcrop, custom_materials
+from . import layer_mapping, outcrop, custom_materials, wet_shoreline
 
 ROCK_LAYERS = (('outcrop', 'Rock Faces'), ('outcrop_foot', 'Talus / Foot'), ('outcrop_summit', 'Summit'))
 LAYERS = (('ground', 'Ground'), ('rock', 'Rock'), ('beach', 'Beach'),
@@ -493,6 +493,8 @@ def attach_outcrop(context, mat, settings, notices):
         group.links.new(mix.outputs[0], result.inputs['Surface'])
         group.links.new(relief, result.inputs['Relief'])
 
+        for private_tree in [*private, *cached.values()]:
+            wet_shoreline.prepare(private_tree)
         prev = set()
         for out in outputs:
             surface, disp = out.inputs['Surface'], out.inputs['Displacement']
@@ -707,6 +709,9 @@ def build(context, settings: TSG_PG_landscape, *, with_outcrop=False) -> tuple[b
             tree.links.new(offset, out.inputs['Displacement'])
         mat['tsg_custom_owner'] = settings.id_data
         custom_materials.finish_layers(settings.id_data, mat, out, private, masks_data, volume)
+        for private_tree in [tree, *private, *cached.values()]:
+            wet_shoreline.prepare(private_tree)
+        mat['tsg_wet_ready'] = True
         mat['tsg_stack_key'] = custom_materials.stack_key(settings)
         mat['tsg_native_height'] = True
         mat['tsg_lowground_ready'] = True

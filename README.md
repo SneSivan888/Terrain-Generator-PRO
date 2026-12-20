@@ -21,8 +21,6 @@ Shape a mountain range, draw a road through a valley, or raise the water until t
 <!-- release-highlights:start -->
 ## What’s new in 2.31.6
 
-![Sunlight reveals fine ripples along the rolling sand dunes generated with Dune Field.](images/dune-field-2.31.6.png)
-
 - **Dune Field** is now available in **Styles &amp; Presets**. Apply it to a terrain without changing its size or grid resolution. For older terrains, click **Upgrade Terrain** first.
 - Use **Add → Mesh → Dune Field** to create a 200 m square sand landscape with a 512 × 512 grid at the 3D cursor.
 - Shape ridges with wind direction, stretch, bend and crest smoothness. Add ripples and surface detail under **Fine Geometry**.
@@ -55,6 +53,8 @@ Shape a mountain range, draw a road through a valley, or raise the water until t
 
 For sand dunes, choose **Add → Mesh → Dune Field**. In the **Terrain** sidebar, turn the wind with **Direction**, soften the ridges with **Crest Smoothness** and add small ripples under **Fine Geometry**. [Dune Field guide](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#dune-field)
 
+![Sunlight reveals fine ripples along the rolling sand dunes generated with Dune Field.](images/dune-field-2.31.6.png)
+
 ## Materials that follow the landscape
 
 | Rock and scree | Water and shoreline |
@@ -63,6 +63,14 @@ For sand dunes, choose **Add → Mesh → Dune Field**. In the **Terrain** sideb
 | Use slope masks to expose rock on steep faces and blend loose scree into gentler slopes. Triplanar mapping helps prevent texture stretching on cliffs. | Set the water level, then adjust the width of the beach and the transition to the seabed. The water surface and the ground beneath it have separate materials. |
 
 Combine height, slope, noise and painted masks to control where each material appears. Preview a mask in isolation, then save the layer stack as a **Material Preset** to reuse on another terrain or an existing mesh.
+
+### Wet Shoreline
+
+| Dry sand | Wet sand |
+| :--- | :--- |
+| ![Pale sand at the edge of turquoise water.](images/shoreline-dry.png) | ![The same beach with darker sand and a narrow strip of reflected light.](images/shoreline-wet.png) |
+
+Turn on **Show Water** and enable **Water → Wet Shoreline**. Raise the water level and the damp sand follows the new shoreline. Adjust **Wet Width** and **Softness** for the fade, then vary **Patch Size** and **Edge Variation** to break up the edge. [Wet Shoreline guide](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#wet-shoreline)
 
 ## Detail on steep slopes
 
