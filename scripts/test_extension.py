@@ -4,6 +4,7 @@ import os
 import sys
 from tempfile import TemporaryDirectory
 import tomllib
+from unittest.mock import patch
 from zipfile import ZipFile
 
 
@@ -22,10 +23,73 @@ def test_terrain(bpy, addon):
     for option in options:
         assert bpy.ops.object.tsg_preset(choice=option.identifier) == {"FINISHED"}
         assert terrain["tsg_preset"] == option.identifier
+        # Find a water level that intersects land even for high, dry presets.
+        ops = addon.operators
+        ops.set_input(modifier, "Show Water", False)
+        terrain.update_tag()
         mesh = terrain.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
         heights = [vertex.co.z for vertex in mesh.vertices]
         assert len(mesh.polygons) and max(heights) > min(heights), option.name
-        print(f"{option.name} produced {len(mesh.polygons)} faces", flush=True)
+        assert not ops.socket(modifier, "Enable Wet Shoreline").value
+        ops.set_input(modifier, "Water Level", (min(heights) + max(heights)) / 2)
+        ops.set_input(modifier, "Show Water", True)
+        ops.set_input(modifier, "Enable Wet Shoreline", True)
+        check_wet_bank(bpy, terrain)
+        ops.set_input(modifier, "Enable Wet Shoreline", False)
+        print(f"{option.name} produced terrain and a wet shoreline", flush=True)
+
+
+def check_wet_bank(bpy, terrain):
+    terrain.update_tag()
+    mesh = terrain.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    distances = [v.vector.x for v in mesh.attributes["tsg_wet_profile"].data]
+    assert min(distances) < 0 < max(distances)
+    assert any(v.vector.y > 0 and v.vector.z > 0 for v in mesh.attributes["tsg_wet_response"].data)
+    shader = next(n for n in terrain.active_material.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    for port in ("Base Color", "Roughness"):
+        assert shader.inputs[port].links[0].from_node.get("tsg_wet_shoreline_shader")
+
+
+def test_shore_upgrade(bpy, addon):
+    """Reproduce a water-enabled version 23 graph saved without Dune Field."""
+    ops = addon.operators
+    builder = ops.nodes_builder
+    omitted = {s[0] for s in ops.dune_field.SOCKETS + ops.wet_shoreline.SOCKETS}
+    legacy = [s for s in builder.SOCKETS if s[0] not in omitted]
+    with (patch.object(builder, "SOCKETS", legacy),
+          patch.object(ops.dune_field, "select_shape", lambda tree, inputs, shape: shape),
+          patch.object(ops.wet_shoreline, "attach", return_value=None)):
+        assert bpy.ops.mesh.tsg_generate() == {"FINISHED"}
+    terrain = bpy.context.active_object
+    mod = ops.modifier(terrain)
+    old = mod.node_group
+    old["tsg_version"] = 23
+    assert "Use Dune Field" not in builder.input_ids(old)
+    assert bpy.ops.object.tsg_preset(choice="ISLANDS") == {"FINISHED"}
+    for axis in "XY":
+        ops.set_input(mod, "Vertices " + axis, 48)
+    ops.set_input(mod, "Water Level", .27)
+    original = terrain.active_material = bpy.data.materials.new("Legacy island surface")
+    ops.set_input(mod, "Material", original)
+
+    def coordinates():
+        terrain.update_tag()
+        mesh = terrain.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        return [v.co[:] for v in mesh.vertices]
+
+    before = coordinates()
+    assert bpy.ops.object.tsg_upgrade() == {"FINISHED"}
+    assert terrain["tsg_preset"] == "ISLANDS"
+    assert not ops.socket(mod, "Use Dune Field").value
+    assert ops.socket(mod, "Show Water").value
+    assert abs(ops.socket(mod, "Water Level").value - .27) < 1e-6
+    assert terrain.active_material == original
+    assert bpy.ops.object.tsg_prepare_shore() == {"FINISHED"}
+    assert terrain.active_material != original
+    ops.set_input(mod, "Enable Wet Shoreline", True)
+    check_wet_bank(bpy, terrain)
+    assert coordinates() == before
+    print("Legacy islands upgraded without changing water, preset or geometry", flush=True)
 
 
 def test_wet_shoreline(bpy, addon):
@@ -138,6 +202,7 @@ def check(archive, directory):
         test_terrain(bpy, addon)
         test_wet_shoreline(bpy, addon)
         test_dunes(bpy, addon)
+        test_shore_upgrade(bpy, addon)
     finally:
         addon.unregister()
 

@@ -259,12 +259,13 @@ class TSG_OT_upgrade(bpy.types.Operator):
             mod.node_group=group
             # Blender may retain values by old socket identifier across a group
             # replacement. Initialize every new input before restoring by name.
+            available = nodes_builder.input_ids(group)
             for name, _typ, default, _low, _high in nodes_builder.SOCKETS:
-                if name not in previous and default is not None:
+                if name in available and name not in previous and default is not None:
                     source = landscape_masks.LEGACY_VALUES.get(name)
                     set_input(mod, name, previous.get(source, default))
             for name,value in previous.items():
-                if name in nodes_builder.input_ids(group): set_input(mod,name,value)
+                if name in available: set_input(mod,name,value)
             if 'Show Outcrop' in previous and 'Outcrop Use Curve' not in previous:
                 set_input(mod, 'Outcrop Use Curve', False)
             if not socket(mod,'Water Material').value:

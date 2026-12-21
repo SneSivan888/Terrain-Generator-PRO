@@ -62,6 +62,34 @@ def _add_inputs(tree, specs):
         if name in {adaptive_topology.ANGLE, 'Wind Direction', 'UV Rotation Z', 'Outcrop Rotation', 'Talus Angle'} or name in landscape_masks.ANGLE_CONTROLS: s.subtype = 'ANGLE'
 
 
+def _upgrade_dune_field(tree, control, existing):
+    """Some version 23 terrains have water but no Dune Field inputs."""
+    missing = [spec for spec in dune_field.SOCKETS if spec[0] not in existing]
+    if not missing:
+        return
+    switch = next((n for n in tree.nodes if n.type == 'SWITCH' and n.label == 'Dune Field'), None)
+    if switch:
+        _add_inputs(tree, missing)
+        if dune_field.ENABLED not in existing and not switch.inputs['Switch'].is_linked:
+            tree.links.new(control.outputs[dune_field.ENABLED], switch.inputs['Switch'])
+        return
+
+    # Only insert a new shape branch at an unambiguous height multiplier.
+    # A custom height graph must not block an independent shoreline upgrade.
+    height = control.outputs.get('Height')
+    targets = [link.to_node.inputs[0] for link in height.links
+               if link.to_node.type == 'MATH' and link.to_node.operation == 'MULTIPLY'
+               and link.to_socket == link.to_node.inputs[1] and link.to_node.inputs[0].is_linked] if height else []
+    if len(targets) != 1:
+        return
+    _add_inputs(tree, missing)
+    for axis in 'XY':
+        tree.interface.items_tree['Vertices ' + axis].max_value = dune_field.MAX_RESOLUTION
+    port = targets[0]
+    shape = dune_field.select_shape(tree, control.outputs, port.links[0].from_socket)
+    tree.links.new(shape, port)
+
+
 def upgraded_group(old):
     """Preserve edits and socket identifiers on the preceding generator."""
     if old.get('tsg_version') not in {19, 20, 21, 22, 23}:
@@ -90,23 +118,9 @@ def upgraded_group(old):
         if old.get('tsg_version') < 22:
             _add_inputs(tree, vegetation_edges.SOCKETS)
             vegetation_edges.attach(tree, control.outputs)
-        if old.get('tsg_version') < 23:
-            _add_inputs(tree, dune_field.SOCKETS)
-        _add_inputs(tree, wet_shoreline.SOCKETS)
+        _upgrade_dune_field(tree, control, existing)
+        _add_inputs(tree, [spec for spec in wet_shoreline.SOCKETS if spec[0] not in existing])
         wet_shoreline.attach(tree, control.outputs)
-        if old.get('tsg_version') == 23:
-            return tree
-        # Keep the existing height branch and its socket identifiers intact.
-        for axis in 'XY':
-            tree.interface.items_tree['Vertices ' + axis].max_value = dune_field.MAX_RESOLUTION
-        targets = [link.to_node.inputs[0] for link in control.outputs['Height'].links
-                   if link.to_node.type == 'MATH' and link.to_node.operation == 'MULTIPLY'
-                   and link.to_socket == link.to_node.inputs[1] and link.to_node.inputs[0].is_linked]
-        if len(targets) != 1:
-            raise ValueError('Could not identify the terrain height multiplier. The original terrain is unchanged.')
-        port = targets[0]
-        shape = dune_field.select_shape(tree, control.outputs, port.links[0].from_socket)
-        tree.links.new(shape, port)
         return tree
     except Exception:
         if tree.users == 0:

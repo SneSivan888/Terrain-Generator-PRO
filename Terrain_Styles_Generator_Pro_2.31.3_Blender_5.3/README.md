@@ -38,9 +38,9 @@ Use a rock outcrop to add a formation to existing terrain. Adjust the wall, base
 
 ### Wet Shoreline
 
-Select your terrain, open **Water**, and turn on **Show Water**. Set **Water Level** so the surface intersects the terrain. Expand **Wet Shoreline**, turn on **Enable Wet Shoreline**, and switch to Material Preview or Rendered shading.
+Wet Shoreline works with every terrain preset, including landscapes shaped by a heightmap. Select your terrain, open **Water**, and turn on **Show Water**. Set **Water Level** so the surface intersects the terrain. Expand **Wet Shoreline**, turn on **Enable Wet Shoreline**, and switch to Material Preview or Rendered shading.
 
-The damp band follows the waterline on land and in the shallows. It leaves beach coverage, scatter weights and terrain geometry unchanged. The effect starts off. For an older generator, click **Upgrade Terrain** first. If **Prepare Wet Material** appears, click it once to add the effect to a copy of the active material.
+The damp band follows the waterline on land and in the shallows. It leaves beach coverage, scatter weights and terrain geometry unchanged. The effect starts off. For an older generator, click **Water → Upgrade Terrain for Wet Shoreline** first. Keep your current preset and water settings. If **Prepare Wet Material** appears, click it once to add the effect to a copy of the active material.
 
 | Control | Effect |
 | --- | --- |
