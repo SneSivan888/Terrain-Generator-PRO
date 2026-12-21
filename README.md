@@ -14,6 +14,11 @@
   · <a href="https://github.com/SneSivan888/Terrain-Generator-PRO/releases">Release notes</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/SneSivan888/Terrain-Generator-PRO/releases"><img alt="Total release downloads" src="https://img.shields.io/github/downloads/SneSivan888/Terrain-Generator-PRO/total?style=flat-square&amp;label=Downloads"></a>
+  <a href="https://github.com/SneSivan888/Terrain-Generator-PRO/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/SneSivan888/Terrain-Generator-PRO?style=flat-square&amp;label=Stars"></a>
+</p>
+
 ![A turquoise river winds between rocky outcrops, sandy banks and patches of grass.](images/terrain3.png)
 
 **Terrain Generator PRO** is a Blender add-on for creating editable 3D landscapes with Geometry Nodes. Start with one of eight terrain presets or import a heightmap. Shape mountain ranges with thermal erosion, sculpt sand dunes with wind controls, or raise the water level to turn peaks into islands.
