@@ -10,6 +10,7 @@
 <p align="center">
   <a href="https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest"><strong>Download the latest release</strong></a>
   · <a href="#quick-start">Quick start</a>
+  · <a href="https://github.com/SneSivan888/Terrain-Generator-PRO/wiki">Wiki</a>
   · <a href="Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md">User guide</a>
   · <a href="https://github.com/SneSivan888/Terrain-Generator-PRO/releases">Release notes</a>
 </p>
@@ -59,7 +60,7 @@ Blend rock, soil and sand by height and slope. As you adjust the terrain, the we
 
 Choose **Mountains**, **Hills**, **Islands**, **Mesas**, **Alpine Scree**, **Ochre Badlands**, **Basalt Coast** or **Dune Field** under **Styles & Presets**.
 
-For sand dunes, choose **Add → Mesh → Dune Field**. In the **Terrain** sidebar, turn the wind with **Direction**, soften the ridges with **Crest Smoothness** and add small ripples under **Fine Geometry**. [Dune Field guide](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#dune-field)
+For sand dunes, choose **Add → Mesh → Dune Field**. In the **Terrain** sidebar, turn the wind with **Direction**, soften the ridges with **Crest Smoothness** and add small ripples under **Fine Geometry**. [Dune Field guide](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Dune-Field)
 
 ![Sunlight reveals fine ripples along the rolling sand dunes generated with Dune Field.](images/dune-field-2.31.6.png)
 
@@ -74,7 +75,7 @@ Combine height, slope, noise and painted masks to control where each material ap
 
 ### Wet Shoreline
 
-Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Width** and **Softness** to control how far the moisture spreads and how gradually it fades. Use **Edge Variation** and **Patch Size** to break up the edge. [Wet Shoreline guide](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#wet-shoreline)
+Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Width** and **Softness** to control how far the moisture spreads and how gradually it fades. Use **Edge Variation** and **Patch Size** to break up the edge. [Wet Shoreline guide](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Water-and-Wet-Shoreline)
 
 **Wet Shoreline off**
 
