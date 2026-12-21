@@ -6,8 +6,16 @@ Push extension changes to `main` or merge them there. The **Release Blender exte
 - The workflow updates the manifest, both README files and the bundled source snapshot. It commits these changes if needed, pushes the commit and tag together, then creates the GitHub release. The source directory name is retained for existing developer environments.
 - GitHub Actions uses its built-in token with repository contents write permission. Keep the workflow on the trusted main branch. The bot's version commit does not trigger a new run.
 - Changes outside the add-on directory, such as website screenshots, do not trigger a release. Closely spaced pushes may be combined. If main advances while a build is testing, Git rejects an outdated push.
-- To retry, open **Actions → Release Blender extension → Run workflow** and select **main**. A run on an already tagged commit reuses the tag and checks for the asset. A manual run on an untagged commit can publish a new version.
+- To retry, open **Actions → Release Blender extension → Run workflow** and select **main**. A run on an already tagged commit reuses the tag and checks for both assets. A manual run on an untagged commit can publish a new version.
 - Download the ZIP named `Terrain_Styles_X.Y.Z_EN.zip` from **Releases**. The GitHub source archives include repository files and are unsuitable for Blender installation.
+
+## Blender repository
+
+The stable repository URL is `https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest/download/index.json`. Keep the package ID `terrain_styles_53` and the asset name `index.json` stable so existing installations can find updates.
+
+After the ZIP passes the Blender tests, `scripts/build_index.py` runs Blender’s `server-generate` command, checks the package ID, version, byte count and SHA-256 digest, and points the download at the versioned release URL. The workflow publishes both assets together. A cached index still refers to its original ZIP.
+
+To restore a missing index on the latest stable release, run **Actions → Update Blender repository index → Run workflow** on **main**. This job also runs when the index builder changes or a release is published manually. It downloads the existing ZIP because rebuilding can change ZIP timestamps and the digest. It checks an existing index and stops on a mismatch. It never replaces a published ZIP or increments the version.
 
 ## What’s new
 
@@ -31,6 +39,7 @@ set -eu
 out=$(mktemp -d)
 version=$(python scripts/prepare_release.py "$out")
 python -I scripts/test_extension.py "$out/Terrain_Styles_${version}_EN.zip"
+python -I scripts/build_index.py "$out/Terrain_Styles_${version}_EN.zip" SneSivan888/Terrain-Generator-PRO
 ```
 
 Local validation does not commit, tag or publish files.

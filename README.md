@@ -9,6 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest"><strong>Download the latest release</strong></a>
+  · <a href="#install-and-update-in-blender">Install &amp; update</a>
   · <a href="#quick-start">Quick start</a>
   · <a href="https://github.com/SneSivan888/Terrain-Generator-PRO/wiki">Wiki</a>
   · <a href="Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md">User guide</a>
@@ -35,11 +36,26 @@ Blend rock, soil and sand by height and slope. As you adjust the terrain, the we
 [Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.31.8)
 <!-- release-highlights:end -->
 
+## Install and update in Blender
+
+Add this repository once to get new releases through Blender 5.3. If you installed the ZIP manually, disable that copy in **Preferences → Add-ons** before enabling the repository copy.
+
+```text
+https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest/download/index.json
+```
+
+1. Open **Edit → Preferences → Get Extensions** and allow online access.
+2. Choose **Repositories → + → Add Remote Repository**. Paste the URL above and add the repository.
+3. Select the repository and enable **Check for Updates on Startup**.
+4. Search for **Terrain Styles Generator Pro** in **Get Extensions** and click **Install**.
+
+When a release is available, click **Update** in **Get Extensions**. Use **Refresh Remote** to check immediately. [Installation and update guide](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Getting-Started#install-and-update-in-blender)
+
+**Offline installation** · Download `Terrain_Styles_*_EN.zip` from the [latest release](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest). In **Preferences → Add-ons**, choose **Install from Disk** and select the intact ZIP. This installation requires manual updates.
+
 ## Quick start
 
-1. Download `Terrain_Styles_*_EN.zip` from the **Assets** section of the [latest release](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/latest). Keep the ZIP intact.
-2. In Blender, open **Edit → Preferences → Add-ons**. Choose **Install from Disk** from the menu, select the ZIP and enable **Terrain Styles Generator Pro**.
-3. In the 3D Viewport, press **N** and open the **Terrain** tab. Click **Generate Terrain** to create a mountain landscape at the 3D cursor.
+In the 3D Viewport, press **N** and open the **Terrain** tab. Click **Generate Terrain** to create a mountain landscape at the 3D cursor.
 
 <table>
   <tr>
