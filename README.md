@@ -27,13 +27,12 @@
 Blend rock, soil and sand by height and slope. As you adjust the terrain, the wet shoreline follows the water level and the vegetation masks update for use with Geo-Scatter.
 
 <!-- release-highlights:start -->
-## What’s new in 2.31.7
+## What’s new in 2.31.8
 
-- Enable **Water → Wet Shoreline** to darken terrain at the waterline and give it a soft, reflective edge. The damp band follows changes to **Water Level**.
-- Use **Wetness**, **Wet Width** and **Softness** to control the fade. Adjust **Edge Variation** and **Patch Size** for an uneven edge, then tune **Darkening** and **Sheen** independently.
-- Wet Shoreline starts off. For older scenes, click **Upgrade Terrain**, then **Prepare Wet Material** if prompted to shade a private copy of the surface.
+- **Water → Wet Shoreline** now works on older terrains that failed to upgrade with `Missing Geometry Nodes input: Use Dune Field`. Keep your current preset and click **Upgrade Terrain for Wet Shoreline**.
+- The upgrade preserves the terrain shape, water level and surface material. If **Prepare Wet Material** appears, click it to add wet shading to a private copy.
 
-[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.31.7)
+[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.31.8)
 <!-- release-highlights:end -->
 
 ## Quick start
@@ -100,6 +99,6 @@ Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Widt
 
 ## Project
 
-- Current version: 2.31.7
+- Current version: 2.31.8
 - Developed by **Ivan Sanek** for Blender 5.3 using Python and Geometry Nodes
 - [GPL-3.0-or-later](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/LICENSE.txt) · [Build and release guide](docs/RELEASING.md)
