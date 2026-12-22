@@ -3,7 +3,7 @@
 ```toml
 schema_version = "1.0.0"
 id = "terrain_styles_53"
-version = "2.32.1"
+version = "2.32.2"
 name = "Terrain Styles Generator Pro"
 tagline = "Build layered terrain with editable paths and scatter masks"
 maintainer = "Terrain Styles contributors"
@@ -4695,7 +4695,9 @@ def convert(context, original, mode, levels, hide_source):
             copy.displacement_method = 'BUMP'
         # Keep older groups only on projects that already use them.
         legacy = tuple(n for n in ops.LEGACY_MASKS if original.vertex_groups.get(n) is not None)
-        _weights(obj, original, (*ops.MASK_NAMES, *legacy))
+        layers = (layer.scatter_group for layer in original.tsg_relief.layers
+                  if layer.scatter_group and original.vertex_groups.get(layer.scatter_group))
+        _weights(obj, original, (*ops.MASK_NAMES, *legacy, *layers))
         if mode in {'ADAPTIVE', 'KEEP'} and adaptive:
             ops._copy_adaptive(adaptive, obj)
             obj['tsg_adaptive_uid'] = obj.modifiers[-1].persistent_uid
@@ -7187,6 +7189,8 @@ from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProp
 from . import operators, relief_nodes as core, vegetation
 
 KEY = 'tsg_relief_uid'
+SCATTER_KEY = 'tsg_relief_scatter'
+SCATTER_PREFIX = 'GeoScatter_Layer_'
 
 
 def _private_tree(obj):
@@ -7241,6 +7245,7 @@ def _toggle(name, default=False):
 
 class TSG_PG_relief_layer(bpy.types.PropertyGroup):
     uid: StringProperty(options={'HIDDEN'})
+    scatter_group: StringProperty(options={'HIDDEN'})
     name: StringProperty(name='Name', default='Layer', options=set(), update=_update)
     enabled: _toggle('Enabled', True)
     source: EnumProperty(name='Source', items=core.SOURCES, options=set(), update=_update)
@@ -7339,6 +7344,86 @@ def _wire(obj, tree, endpoints, template):
     obj.update_tag()
 
 
+def _scatter_store(tree, layer):
+    return next((n for n in tree.nodes if n.get(SCATTER_KEY) == layer.uid
+                 and n.bl_idname == 'GeometryNodeStoreNamedAttribute'), None)
+
+
+def _scatter_mask(obj, tree, layer):
+    """Expose the evaluated preview field under a stable, artist-facing name."""
+    store = _scatter_store(tree, layer)
+    output = next((n for n in tree.nodes if n.type == 'GROUP_OUTPUT' and n.is_active_output), None)
+    if not output or not output.inputs[0].is_linked:
+        raise ValueError('The terrain output is disconnected.')
+    group = obj.vertex_groups.get(layer.scatter_group) if layer.scatter_group else None
+    if not group:
+        # Blender assigns .001 etc. for duplicates, including user-owned groups.
+        title = '_'.join(layer.name.split()) or 'Layer'
+        name = layer.scatter_group or SCATTER_PREFIX + title
+        # Blender stores the vertex-group list on the mesh, including on an
+        # empty procedural base. Keep linked duplicates independent.
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+        group = obj.vertex_groups.new(name=name)
+        layer.scatter_group = group.name
+    if not store:
+        # Copy the final field after refinement and the water join. A bypassed
+        # layer has no preview attribute, so Named Attribute returns zero.
+        source = output.inputs[0].links[0].from_socket
+        read = tree.nodes.new('GeometryNodeInputNamedAttribute')
+        read.data_type = 'FLOAT'
+        read.inputs['Name'].default_value = core.MASK_PREFIX + layer.uid
+        read[SCATTER_KEY] = layer.uid
+        store = tree.nodes.new('GeometryNodeStoreNamedAttribute')
+        store.data_type, store.domain = 'FLOAT', 'POINT'
+        store[SCATTER_KEY] = layer.uid
+        store.location = (source.node.location.x + 260, source.node.location.y)
+        # Smootherstep can overshoot zero by a few floating-point units.
+        clamp = tree.nodes.new('ShaderNodeClamp')
+        clamp[SCATTER_KEY] = layer.uid
+        clamp.location = (store.location.x, store.location.y - 340)
+        read.location = (store.location.x, store.location.y - 560)
+        tree.links.new(read.outputs['Attribute'], clamp.inputs['Value'])
+        tree.links.new(clamp.outputs['Result'], store.inputs['Value'])
+        tree.links.new(source, store.inputs['Geometry'])
+        tree.links.new(store.outputs['Geometry'], output.inputs[0])
+        output.location.x = max(output.location.x, store.location.x + 260)
+    store.label = group.name
+    store.inputs['Name'].default_value = group.name
+    obj.vertex_groups.active_index = group.index
+    obj.update_tag()
+    return group.name
+
+
+def _remove_scatter_mask(obj, tree, layer):
+    name = layer.scatter_group
+    if not name:
+        return
+    store = _scatter_store(tree, layer)
+    if store:
+        incoming = store.inputs['Geometry']
+        if not incoming.is_linked and store.outputs['Geometry'].is_linked:
+            raise ValueError('Reconnect the Geo-Scatter mask input before removing it.')
+        value = store.inputs['Value']
+        clamp = value.links[0].from_node if value.is_linked else None
+        for link in list(store.outputs['Geometry'].links):
+            tree.links.new(incoming.links[0].from_socket, link.to_socket)
+        tree.nodes.remove(store)
+        if clamp and clamp.get(SCATTER_KEY) == layer.uid and not clamp.outputs[0].is_linked:
+            source = clamp.inputs[0]
+            read = source.links[0].from_node if source.is_linked else None
+            tree.nodes.remove(clamp)
+            if read and read.get(SCATTER_KEY) == layer.uid and not any(p.is_linked for p in read.outputs):
+                tree.nodes.remove(read)
+    # Never discard painted weights from an artist-authored source mesh.
+    if name.startswith(SCATTER_PREFIX) and name in obj.vertex_groups and not obj.data.vertices:
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+        obj.vertex_groups.remove(obj.vertex_groups[name])
+    layer.scatter_group = ''
+    obj.update_tag()
+
+
 def _stop_if_previewed(obj, layer):
     if vegetation.preview_name(operators.modifier(obj)) == core.MASK_PREFIX + layer.uid:
         vegetation.stop_preview(obj)
@@ -7376,6 +7461,8 @@ class TSG_OT_relief(bpy.types.Operator):
         ('UP', 'Move up', 'Apply this layer earlier'), ('DOWN', 'Move down', 'Apply this layer later'),
         ('SOLO', 'Solo', 'Show only this layer on top of the base terrain'),
         ('PREVIEW', 'Preview mask', 'Show the combined mask including layer opacity'),
+        ('SCATTER', 'Geo-Scatter Mask', 'Create or select a live vertex group using the layer preview weights'),
+        ('UNLINK', 'Remove Geo-Scatter Mask', 'Remove this layer’s live mask without removing the layer'),
         ('EXAMPLE', 'Example', 'Add mountain ridges, rocky slopes and a flat plateau'),
     ])
     source: EnumProperty(items=core.SOURCES, name='Source', options={'SKIP_SAVE'})
@@ -7413,7 +7500,17 @@ class TSG_OT_relief(bpy.types.Operator):
         try:
             tree = _private_tree(obj)
             endpoints = _endpoints(tree)
+            if action == 'SCATTER':
+                name = _scatter_mask(obj, tree, layers[index])
+                stack.active = index
+                self.report({'INFO'}, 'Geo-Scatter mask: ' + name)
+                return {'FINISHED'}
+            if action == 'UNLINK':
+                _remove_scatter_mask(obj, tree, layers[index])
+                return {'FINISHED'}
             template = core.build()
+            if action == 'REMOVE':
+                _remove_scatter_mask(obj, tree, layers[index])
         except (RuntimeError, ValueError, KeyError, TypeError) as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
@@ -7487,6 +7584,7 @@ class TSG_UL_relief(bpy.types.UIList):
         name.active = _enabled(data, item)
         name.prop(item, 'name', text='', emboss=False, icon=ICONS[item.source])
         name.label(text=f'{item.opacity:.0%}')
+        _button(row, 'SCATTER', 'GROUP_VERTEX', depress=bool(item.scatter_group)).index = index
 
 
 def _draw_image(layout, layer, key):
@@ -7585,6 +7683,12 @@ def draw(layout, obj, mod, preview):
     row = body.row()
     row.enabled = active or _enabled(stack, layer)
     _button(row, 'PREVIEW', 'HIDE_OFF', 'End Mask Preview' if active else 'Preview Mask', depress=active)
+    row = body.row(align=True)
+    name = layer.scatter_group
+    label = name if name and obj.vertex_groups.get(name) else 'Create Geo-Scatter Mask'
+    _button(row, 'SCATTER', 'GROUP_VERTEX', label, depress=bool(name))
+    if name:
+        _button(row, 'UNLINK', 'X')
     head, masks = body.panel('tsg_relief_masks', default_closed=False)
     head.label(text='Layer Masks', icon='MOD_MASK')
     if masks:

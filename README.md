@@ -28,15 +28,14 @@
 Blend rock, soil and sand by height and slope. As you adjust the terrain, the wet shoreline follows the water level and the vegetation masks update for use with Geo-Scatter.
 
 <!-- release-highlights:start -->
-## What’s new in 2.32.1
+## What’s new in 2.32.2
 
-- Select a generated landscape and open **Terrain → Terrain Layers**. Try **Example • 3 Layers** on an empty stack to create ridges, rocky slopes and a plateau. Existing 2.31.8 terrains work directly.
-- Stack Noise, Ridges, Dunes, Plateau and Heightmap layers. Reorder, duplicate, hide or solo them without losing the stack when you change presets.
-- Use **Blend** and **Opacity** to add, subtract or replace elevation, or choose **Maximum** to raise only and **Minimum** to lower only.
-- Combine height, slope, radial, noise, image and painted masks. Use **Preview Mask** to see where a layer affects the terrain.
-- Fixed terrain generation when Blender translates the default Geometry socket name in thermal erosion and adaptive topology.
+- In **Terrain Layers**, click the vertex group icon on any layer or choose **Create Geo-Scatter Mask** below **Preview Mask**. Select the displayed group in Geo-Scatter to control density.
+- The mask follows **Preview Mask** as you edit the layer, including opacity and inversion. Hiding the layer or using **Solo** on another layer sets its density to zero.
+- Each layer can have its own mask, even when two layers share a name. Click **X** to remove a mask and keep the layer.
+- **Convert Terrain to Mesh** now preserves layer masks as vertex weights on the mesh copy.
 
-[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.32.1)
+[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.32.2)
 <!-- release-highlights:end -->
 
 ## Install and update in Blender
@@ -124,6 +123,6 @@ Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Widt
 
 ## Project
 
-- Current version: 2.32.1
+- Current version: 2.32.2
 - Developed by **Ivan Sanek** for Blender 5.3 using Python and Geometry Nodes
 - [GPL-3.0-or-later](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/LICENSE.txt) · [Build and release guide](docs/RELEASING.md)
