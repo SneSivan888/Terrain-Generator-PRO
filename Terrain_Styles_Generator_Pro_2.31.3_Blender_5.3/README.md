@@ -1,4 +1,4 @@
-# Terrain Styles Generator Pro 2.32.1
+# Terrain Styles Generator Pro 2.32.2
 
 Build procedural landscapes in Blender 5.3 with Geometry Nodes, layered materials, editable paths and scatter masks.
 
@@ -24,6 +24,16 @@ Select a generated terrain in Object Mode and open **N → Terrain → Terrain L
 **Layer Masks** combines height and slope ranges, a radius, noise, an image and a **Paint channel** from **Paint & Scatter**. Height and slope use the terrain entering that layer. Enabled masks multiply together. **Invert mask** flips the combined weight before opacity is applied. For example, two half-strength masks give 25% weight at full opacity. A missing image or paint guide prevents the layer from changing the terrain.
 
 For heightmaps and image masks, use **Non-Color** data. The layer reads the red channel. Changing color space affects every use of that image. To use the result in Geometry Nodes, look for a point attribute starting with `tsg_relief_` for each active layer.
+
+### Use a terrain layer in Geo-Scatter
+
+1. Select the layer and click **Create Geo-Scatter Mask** below **Preview Mask**, or click the vertex group icon on its row. Preview can stay on or off.
+2. On the same terrain in Geo-Scatter, select the displayed name as a density mask. For example, **Plateau 3** creates `GeoScatter_Layer_Plateau_3`. White gives full density, gray reduces it and black excludes it.
+3. Edit the layer's masks or **Opacity** to change the weights live. Hiding the layer or isolating another layer with **Solo** sets its weights to zero. A layer with no masks has uniform weight equal to its opacity.
+
+The name stays fixed when you reorder or rename a layer. Clicking the mask again selects the existing group. A duplicate layer can have its own mask. Click **X** next to the mask to remove the link, or remove the layer to remove its mask.
+
+Like Grass and LowGround, the live generator exposes a vertex group name and a matching point attribute on the evaluated geometry. For tools that need stored vertex weights, **Convert Terrain to Mesh** transfers the weights to the mesh copy.
 
 ## Dune Field
 

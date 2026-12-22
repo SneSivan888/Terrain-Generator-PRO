@@ -195,7 +195,9 @@ def convert(context, original, mode, levels, hide_source):
             copy.displacement_method = 'BUMP'
         # Keep older groups only on projects that already use them.
         legacy = tuple(n for n in ops.LEGACY_MASKS if original.vertex_groups.get(n) is not None)
-        _weights(obj, original, (*ops.MASK_NAMES, *legacy))
+        layers = (layer.scatter_group for layer in original.tsg_relief.layers
+                  if layer.scatter_group and original.vertex_groups.get(layer.scatter_group))
+        _weights(obj, original, (*ops.MASK_NAMES, *legacy, *layers))
         if mode in {'ADAPTIVE', 'KEEP'} and adaptive:
             ops._copy_adaptive(adaptive, obj)
             obj['tsg_adaptive_uid'] = obj.modifiers[-1].persistent_uid

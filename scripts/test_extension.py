@@ -251,6 +251,79 @@ def test_terrain_layers(bpy, addon):
     print("Terrain layer blends, masks, order, solo, restoration and wet shoreline passed", flush=True)
 
 
+def test_layer_scatter(bpy, addon):
+    """Export a live layer mask on the example stack with water still enabled."""
+    obj = bpy.context.active_object
+    mod = addon.operators.modifier(obj)
+    stack = obj.tsg_relief
+    tree = mod.node_group
+
+    def apply(action, **kw):
+        assert bpy.ops.object.tsg_relief(action=action, **kw) == {"FINISHED"}
+
+    def compare(layer):
+        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        preview = mesh.attributes.get("tsg_relief_" + layer.uid)
+        expected = [v.value for v in preview.data] if preview else [0.] * len(mesh.vertices)
+        attr = mesh.attributes[layer.scatter_group]
+        assert attr.domain == "POINT" and attr.data_type == "FLOAT"
+        weights = [v.value for v in attr.data]
+        assert all(0. <= w <= 1. for w in weights)
+        assert all(abs(w - v) < 1e-6 for w, v in zip(weights, expected))
+        return weights
+
+    layer = stack.layers[2]
+    layer.name = "Plateau 3"
+    layer.use_noise = True
+    layer.noise_scale = .03
+    apply("PREVIEW", index=2)
+    apply("SCATTER", index=2)
+    name = layer.scatter_group
+    assert name == "GeoScatter_Layer_Plateau_3" and obj.vertex_groups.active.name == name
+    assert addon.vegetation.preview_name(mod) == "tsg_relief_" + layer.uid
+    before = len(tree.nodes), len(obj.vertex_groups)
+    apply("SCATTER")
+    assert before == (len(tree.nodes), len(obj.vertex_groups))
+    apply("PREVIEW")
+    full = compare(layer)
+    assert min(full) == 0 and max(full) > 0
+    layer.opacity = .5
+    assert all(abs(w - .5 * f) < 1e-6 for w, f in zip(compare(layer), full))
+    layer.name = "Renamed"
+    layer.invert = True
+    assert layer.scatter_group == name and compare(layer) != full
+    layer.enabled = False
+    assert not any(compare(layer))
+    layer.enabled = True
+    apply("COPY")
+    assert not stack.layers[3].scatter_group
+    stack.layers[3].name = "Plateau 3"
+    apply("SCATTER", index=3)
+    second = stack.layers[3].scatter_group
+    assert second != name and second in obj.vertex_groups
+    apply("UP")
+    assert stack.layers[2].scatter_group == second
+    apply("SOLO", index=2)
+    assert not any(compare(stack.layers[3]))
+    apply("SOLO", index=2)
+    apply("UNLINK", index=3)
+    assert name not in obj.vertex_groups and second in obj.vertex_groups
+    weights = compare(stack.layers[2])
+    assert max(weights) > 0
+    copy = addon.mesh_detail.convert(bpy.context, obj, "MESH", 0, False)
+    group = copy.vertex_groups[second]
+    assert len(weights) == len(copy.data.vertices)
+    for vertex, value in zip(copy.data.vertices, weights):
+        stored = next((g.weight for g in vertex.groups if g.group == group.index), 0.)
+        assert abs(stored - value) <= 1 / 2048 + 1e-6
+    bpy.context.view_layer.objects.active = obj
+    apply("REMOVE", index=2)
+    assert second not in obj.vertex_groups
+    assert not any(n.get("tsg_relief_scatter") for n in tree.nodes)
+    assert all(key in obj.vertex_groups for key in addon.operators.MASK_NAMES)
+    print("Live Geo-Scatter layer masks, duplicates, mesh weights and cleanup passed", flush=True)
+
+
 def check(archive, directory):
     os.environ["BLENDER_USER_DATAFILES"] = str(directory / "datafiles")
     with ZipFile(archive) as package:
@@ -268,6 +341,7 @@ def check(archive, directory):
         test_wet_shoreline(bpy, addon)
         test_dunes(bpy, addon)
         test_terrain_layers(bpy, addon)
+        test_layer_scatter(bpy, addon)
         test_shore_upgrade(bpy, addon)
     finally:
         addon.unregister()
