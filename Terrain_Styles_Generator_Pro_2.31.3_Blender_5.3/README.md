@@ -1,4 +1,4 @@
-# Terrain Styles Generator Pro 2.31.8
+# Terrain Styles Generator Pro 2.32.1
 
 Build procedural landscapes in Blender 5.3 with Geometry Nodes, layered materials, editable paths and scatter masks.
 
@@ -10,6 +10,20 @@ Build procedural landscapes in Blender 5.3 with Geometry Nodes, layered material
 4. Use **Material Preview** or **Rendered** shading to inspect the surface. Start at a low resolution and increase **Vertices X/Y** for the final result. Narrow riverbanks and beaches need enough vertices to capture their shape.
 
 Save a copy before upgrading an older terrain. **Upgrade Terrain** rebuilds the node group and retains matching inputs. Changes to generation algorithms can change the shape.
+
+## Terrain Layers
+
+Select a generated terrain in Object Mode and open **N → Terrain → Terrain Layers**. Terrain from 2.31.8 works directly. Start with **Example • 3 Layers** on an empty stack to add ridges, rocky slopes and a plateau. The layers live on the selected object. Changing the base preset keeps the stack.
+
+1. Select the plateau and click **Preview Mask**. In **Layer Masks → Radial mask**, move **Center X** and **Center Y** in terrain-local coordinates. Adjust **Radius** and soften the boundary with **Fade**. White shows full weight, gray partial weight and black zero. Click **End Mask Preview** to return to the surface material.
+2. Use **Add Layer** to insert Noise, Ridges, Dunes, Plateau or Heightmap after the selected row. The eye toggles a layer. **Solo** isolates it over the original terrain. Duplicate a layer to reuse its settings and masks.
+3. Use the arrows to change the order. The stack runs from top to bottom after the base heightmap and before thermal erosion, water and shoreline shading. Move a plateau below the rocky detail to level the surface after adding rocks.
+
+**Blend** determines how a layer changes the current elevation. **Add** and **Subtract** apply relative offsets. **Replace** sets a target elevation. **Maximum** only raises terrain and **Minimum** only lowers it. To carve a lake basin, add a **Plateau**, select **Minimum**, lower **Level** below the water level and adjust the radial mask. **Opacity** controls the strength of the change.
+
+**Layer Masks** combines height and slope ranges, a radius, noise, an image and a **Paint channel** from **Paint & Scatter**. Height and slope use the terrain entering that layer. Enabled masks multiply together. **Invert mask** flips the combined weight before opacity is applied. For example, two half-strength masks give 25% weight at full opacity. A missing image or paint guide prevents the layer from changing the terrain.
+
+For heightmaps and image masks, use **Non-Color** data. The layer reads the red channel. Changing color space affects every use of that image. To use the result in Geometry Nodes, look for a point attribute starting with `tsg_relief_` for each active layer.
 
 ## Dune Field
 

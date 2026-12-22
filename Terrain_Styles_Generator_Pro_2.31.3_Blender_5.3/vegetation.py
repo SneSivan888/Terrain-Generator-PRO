@@ -122,6 +122,25 @@ def stop_preview(obj):
                         shading.type = mode
 
 
+def toggle_preview(context, obj, name):
+    """Share the viewport override between terrain, topology and vegetation."""
+    from .operators import modifier, set_input
+    mod = modifier(obj)
+    if not name or preview_name(mod) == name:
+        stop_preview(obj)
+        return
+    if obj.tsg_landscape.preview_mask:
+        obj.tsg_landscape.preview_mask = False
+    set_input(mod, masks.PREVIEW_MAT, weight_material(name))
+    set_input(mod, masks.PREVIEW_ON, True)
+    obj.update_tag(refresh={'OBJECT', 'DATA'})
+    if not bpy.app.background and context.area and context.area.type == 'VIEW_3D':
+        shading = context.space_data.shading
+        if shading.type in {'SOLID','WIREFRAME'}:
+            _views[obj.session_uid] = (context.area.as_pointer(), shading.type)
+            shading.type = 'MATERIAL'
+
+
 class TSG_OT_vegetation(bpy.types.Operator):
     bl_idname = 'object.tsg_vegetation'
     bl_label = 'Geo-Scatter • Vegetation'
@@ -145,9 +164,7 @@ class TSG_OT_vegetation(bpy.types.Operator):
         return ready(modifier(context.active_object))
 
     def execute(self, context):
-        from .operators import modifier, set_input
         obj = context.active_object
-        mod = modifier(obj)
         if self.action in {'FIT', 'COPY'}:
             if not set_profile(context, obj, self.action):
                 self.report({'WARNING'}, 'Terrain height is missing.')
@@ -156,19 +173,7 @@ class TSG_OT_vegetation(bpy.types.Operator):
         name = masks.GRASS if self.action == 'GRASS' else masks.LOWGROUND
         if self.action == 'TOPOLOGY':
             name = topo.LEVEL
-        if self.action == 'END' or preview_name(mod) == name:
-            stop_preview(obj)
-            return {'FINISHED'}
-        if obj.tsg_landscape.preview_mask:
-            obj.tsg_landscape.preview_mask = False
-        set_input(mod, masks.PREVIEW_MAT, weight_material(name))
-        set_input(mod, masks.PREVIEW_ON, True)
-        obj.update_tag(refresh={'OBJECT', 'DATA'})
-        if not bpy.app.background and context.area and context.area.type == 'VIEW_3D':
-            shading = context.space_data.shading
-            if shading.type in {'SOLID','WIREFRAME'}:
-                _views[obj.session_uid] = (context.area.as_pointer(), shading.type)
-                shading.type = 'MATERIAL'
+        toggle_preview(context, obj, '' if self.action == 'END' else name)
         return {'FINISHED'}
 
 

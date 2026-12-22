@@ -13,7 +13,7 @@ SOCKETS = [('Paint Guide', 'NodeSocketObject', None, None, None),
            ('Paint Surface Clears Grass', 'NodeSocketBool', False, None, None)]
 
 
-def sample(tree: bpy.types.GeometryNodeTree, controls, new, calc):
+def sample(tree: bpy.types.GeometryNodeTree, controls, new, calc, *, with_validity=False):
     link = tree.links.new
     obj = new('GeometryNodeObjectInfo', 'Weight paint guide', 0)
     obj.transform_space = 'ORIGINAL'
@@ -45,4 +45,5 @@ def sample(tree: bpy.types.GeometryNodeTree, controls, new, calc):
     enable = calc('MULTIPLY', 'Use valid paint only', 7, sample_uv.outputs['Is Valid'], controls['Use Painted Masks'])
     split = new('FunctionNodeSeparateColor', 'Paint channels', 7)
     link(sample_uv.outputs['Value'], split.inputs[0])
-    return [calc('MULTIPLY', name, 8, enable, split.outputs[i]) for i, (name, _) in enumerate(CHANNELS)]
+    weights = [calc('MULTIPLY', name, 8, enable, split.outputs[i]) for i, (name, _) in enumerate(CHANNELS)]
+    return (weights, enable) if with_validity else weights

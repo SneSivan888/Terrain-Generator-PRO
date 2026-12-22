@@ -186,6 +186,71 @@ def test_dunes(bpy, addon):
     print("Dune Field controls, terrain attributes and preset switching passed", flush=True)
 
 
+def test_terrain_layers(bpy, addon):
+    """Keep the original Dune Field editable underneath the relief stack."""
+    ops = addon.operators
+    terrain = bpy.context.active_object
+    mod = ops.modifier(terrain)
+    material = terrain.active_material
+    stack = terrain.tsg_relief
+    sockets = ops.nodes_builder.input_ids(mod.node_group)
+
+    def apply(action, **args):
+        assert bpy.ops.object.tsg_relief(action=action, **args) == {"FINISHED"}
+
+    def heights():
+        mesh = terrain.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        return [v.co.z for v in mesh.vertices]
+
+    base = heights()
+    apply("ADD", source="FLAT")
+    layer = stack.layers[0]
+    layer.use_radius = False
+    layer.height = 2.
+    layer.opacity = .5
+    for mode, target in (("ADD", lambda z: z + 2), ("SUBTRACT", lambda z: z - 2),
+                         ("REPLACE", lambda z: 2), ("MAX", lambda z: max(z, 2)),
+                         ("MIN", lambda z: min(z, 2))):
+        layer.blend = mode
+        assert all(abs(actual - (z + target(z)) / 2) < 1e-5
+                   for actual, z in zip(heights(), base)), mode
+    layer.blend = "ADD"
+    layer.use_radius = True
+    layer.radius = 30.
+    masked = heights()
+    assert masked[0] == base[0] and masked != base
+    layer.invert = True
+    assert all(abs(a + b - 2*z - 1) < 1e-5 for a, b, z in zip(masked, heights(), base))
+    layer.paint = "Stone Density"
+    assert heights() == base  # Inverting a missing guide must not affect the whole field.
+    layer.paint = "NONE"
+    layer.invert = False
+    apply("PREVIEW")
+    assert addon.vegetation.preview_name(mod) == "tsg_relief_" + layer.uid
+    assert terrain.active_material == material
+    apply("PREVIEW")
+    apply("COPY")
+    assert stack.layers[0].uid != stack.layers[1].uid
+    stack.layers[1].blend = "REPLACE"
+    both = heights()
+    apply("UP")
+    assert heights() != both
+    apply("SOLO", index=1)
+    assert heights() == masked
+    apply("SOLO", index=1)
+    apply("REMOVE")
+    apply("REMOVE")
+    assert heights() == base and terrain.active_material == material
+    assert ops.nodes_builder.input_ids(mod.node_group) == sockets
+    apply("EXAMPLE")
+    assert len(stack.layers) == 3 and heights() != base
+    assert bpy.ops.object.tsg_preset(choice="ISLANDS") == {"FINISHED"}
+    assert len(stack.layers) == 3
+    ops.set_input(mod, "Enable Wet Shoreline", True)
+    check_wet_bank(bpy, terrain)
+    print("Terrain layer blends, masks, order, solo, restoration and wet shoreline passed", flush=True)
+
+
 def check(archive, directory):
     os.environ["BLENDER_USER_DATAFILES"] = str(directory / "datafiles")
     with ZipFile(archive) as package:
@@ -202,6 +267,7 @@ def check(archive, directory):
         test_terrain(bpy, addon)
         test_wet_shoreline(bpy, addon)
         test_dunes(bpy, addon)
+        test_terrain_layers(bpy, addon)
         test_shore_upgrade(bpy, addon)
     finally:
         addon.unregister()

@@ -5,12 +5,13 @@ from bpy.app.handlers import persistent
 from bpy.props import PointerProperty
 from . import operators, ui, layer_materials, road_tools, paint_tools, asset_scatter, heightmaps
 
-from . import custom_materials, vegetation, material_presets, mesh_presets
+from . import custom_materials, vegetation, material_presets, mesh_presets, terrain_layers
 
 CLASSES = ((custom_materials.TSG_Custom_MaterialLayer, custom_materials.TSG_PG_zone_stack,
             layer_materials.TSG_PG_landscape,
             custom_materials.TSG_OT_custom_layer, custom_materials.TSG_UL_custom_material_layers) + mesh_presets.CLASSES + operators.CLASSES + road_tools.CLASSES +
-           paint_tools.CLASSES + asset_scatter.CLASSES + heightmaps.CLASSES + vegetation.CLASSES + ui.CLASSES + material_presets.CLASSES)
+           paint_tools.CLASSES + asset_scatter.CLASSES + heightmaps.CLASSES + vegetation.CLASSES +
+           terrain_layers.CLASSES + ui.CLASSES + material_presets.CLASSES)
 _syncing = False
 
 @persistent
@@ -30,6 +31,7 @@ def register() -> None:
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     material_presets.register_properties()
+    bpy.types.Object.tsg_relief = PointerProperty(type=terrain_layers.TSG_PG_relief_stack)
     bpy.types.Object.tsg_mesh_style = PointerProperty(type=mesh_presets.MeshStyle)
     bpy.types.Object.tsg_heightmap = PointerProperty(type=heightmaps.TSG_PG_heightmap)
     bpy.types.Object.tsg_landscape = PointerProperty(type=layer_materials.TSG_PG_landscape)
@@ -40,6 +42,7 @@ def register() -> None:
 
 def unregister() -> None:
     material_presets.unregister_properties()
+    del bpy.types.Object.tsg_relief
     del bpy.types.Object.tsg_mesh_style
     vegetation._views.clear()
     custom_materials.cancel_refresh()

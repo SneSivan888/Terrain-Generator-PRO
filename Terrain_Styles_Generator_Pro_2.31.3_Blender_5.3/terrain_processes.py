@@ -119,6 +119,8 @@ def build(tree: bpy.types.GeometryNodeTree, surface, inputs):
     plug(z, baseline.inputs['Start Z'])
     loop = node('GeometryNodeRepeatInput', 'Current surface', 3)
     end = node('GeometryNodeRepeatOutput', 'Relaxed surface', 15)
+    # Blender may translate the default repeat item when data names are localized.
+    end.repeat_items[0].name = 'Geometry'
     loop.pair_with_output(end)
     plug(inputs['Thermal Steps'], loop.inputs['Iterations'])
     plug(baseline.outputs['Geometry'], loop.inputs['Geometry'])

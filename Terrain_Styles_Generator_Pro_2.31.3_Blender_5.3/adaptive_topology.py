@@ -111,6 +111,8 @@ def build(tree, surface, controls):
     ceiling = calc('ADD', count(surface, 1), controls[BUDGET], 2)
     loop = node('GeometryNodeRepeatInput', 3, 'Current terrain')
     end = node('GeometryNodeRepeatOutput', 34, 'Refined terrain')
+    # Blender may translate the default repeat item when data names are localized.
+    end.repeat_items[0].name = 'Geometry'
     loop.pair_with_output(end)
     link(surface, loop.inputs['Geometry'])
     link(controls[STEPS], loop.inputs['Iterations'])

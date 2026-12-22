@@ -79,6 +79,12 @@ For sand dunes, choose **Add → Mesh → Dune Field**. In the **Terrain** sideb
 
 ![Sunlight reveals fine ripples along the rolling sand dunes generated with Dune Field.](images/dune-field-2.31.6.png)
 
+## Terrain Layers
+
+Select a generated landscape in Object Mode and choose **Terrain → Terrain Layers → Example • 3 Layers** on an empty stack. Select **03 • Plateau** and click **Preview Mask**. Move **Center X** under **Layer Masks → Radial mask** to position the plateau, then click **End Mask Preview** to see it on the terrain.
+
+Try moving the plateau above the rock detail to give its flat top a rougher surface. The layers stay on the object when you change the base preset. [Terrain Layers guide](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Terrain-Layers)
+
 ## Procedural terrain materials
 
 | Rock and scree | Water and shoreline |
