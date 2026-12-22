@@ -28,12 +28,15 @@
 Blend rock, soil and sand by height and slope. As you adjust the terrain, the wet shoreline follows the water level and the vegetation masks update for use with Geo-Scatter.
 
 <!-- release-highlights:start -->
-## What’s new in 2.31.8
+## What’s new in 2.32.1
 
-- **Water → Wet Shoreline** now works on older terrains that failed to upgrade with `Missing Geometry Nodes input: Use Dune Field`. Keep your current preset and click **Upgrade Terrain for Wet Shoreline**.
-- The upgrade preserves the terrain shape, water level and surface material. If **Prepare Wet Material** appears, click it to add wet shading to a private copy.
+- Select a generated landscape and open **Terrain → Terrain Layers**. Try **Example • 3 Layers** on an empty stack to create ridges, rocky slopes and a plateau. Existing 2.31.8 terrains work directly.
+- Stack Noise, Ridges, Dunes, Plateau and Heightmap layers. Reorder, duplicate, hide or solo them without losing the stack when you change presets.
+- Use **Blend** and **Opacity** to add, subtract or replace elevation, or choose **Maximum** to raise only and **Minimum** to lower only.
+- Combine height, slope, radial, noise, image and painted masks. Use **Preview Mask** to see where a layer affects the terrain.
+- Fixed terrain generation when Blender translates the default Geometry socket name in thermal erosion and adaptive topology.
 
-[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.31.8)
+[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.32.1)
 <!-- release-highlights:end -->
 
 ## Install and update in Blender
@@ -121,6 +124,6 @@ Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Widt
 
 ## Project
 
-- Current version: 2.31.8
+- Current version: 2.32.1
 - Developed by **Ivan Sanek** for Blender 5.3 using Python and Geometry Nodes
 - [GPL-3.0-or-later](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/LICENSE.txt) · [Build and release guide](docs/RELEASING.md)

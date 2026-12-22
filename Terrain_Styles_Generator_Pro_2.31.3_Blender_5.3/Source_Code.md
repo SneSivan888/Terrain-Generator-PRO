@@ -3,7 +3,7 @@
 ```toml
 schema_version = "1.0.0"
 id = "terrain_styles_53"
-version = "2.31.8"
+version = "2.32.1"
 name = "Terrain Styles Generator Pro"
 tagline = "Build layered terrain with editable paths and scatter masks"
 maintainer = "Terrain Styles contributors"
@@ -26,12 +26,13 @@ from bpy.app.handlers import persistent
 from bpy.props import PointerProperty
 from . import operators, ui, layer_materials, road_tools, paint_tools, asset_scatter, heightmaps
 
-from . import custom_materials, vegetation, material_presets, mesh_presets
+from . import custom_materials, vegetation, material_presets, mesh_presets, terrain_layers
 
 CLASSES = ((custom_materials.TSG_Custom_MaterialLayer, custom_materials.TSG_PG_zone_stack,
             layer_materials.TSG_PG_landscape,
             custom_materials.TSG_OT_custom_layer, custom_materials.TSG_UL_custom_material_layers) + mesh_presets.CLASSES + operators.CLASSES + road_tools.CLASSES +
-           paint_tools.CLASSES + asset_scatter.CLASSES + heightmaps.CLASSES + vegetation.CLASSES + ui.CLASSES + material_presets.CLASSES)
+           paint_tools.CLASSES + asset_scatter.CLASSES + heightmaps.CLASSES + vegetation.CLASSES +
+           terrain_layers.CLASSES + ui.CLASSES + material_presets.CLASSES)
 _syncing = False
 
 @persistent
@@ -51,6 +52,7 @@ def register() -> None:
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     material_presets.register_properties()
+    bpy.types.Object.tsg_relief = PointerProperty(type=terrain_layers.TSG_PG_relief_stack)
     bpy.types.Object.tsg_mesh_style = PointerProperty(type=mesh_presets.MeshStyle)
     bpy.types.Object.tsg_heightmap = PointerProperty(type=heightmaps.TSG_PG_heightmap)
     bpy.types.Object.tsg_landscape = PointerProperty(type=layer_materials.TSG_PG_landscape)
@@ -61,6 +63,7 @@ def register() -> None:
 
 def unregister() -> None:
     material_presets.unregister_properties()
+    del bpy.types.Object.tsg_relief
     del bpy.types.Object.tsg_mesh_style
     vegetation._views.clear()
     custom_materials.cancel_refresh()
@@ -190,6 +193,8 @@ def build(tree, surface, controls):
     ceiling = calc('ADD', count(surface, 1), controls[BUDGET], 2)
     loop = node('GeometryNodeRepeatInput', 3, 'Current terrain')
     end = node('GeometryNodeRepeatOutput', 34, 'Refined terrain')
+    # Blender may translate the default repeat item when data names are localized.
+    end.repeat_items[0].name = 'Geometry'
     loop.pair_with_output(end)
     link(surface, loop.inputs['Geometry'])
     link(controls[STEPS], loop.inputs['Iterations'])
@@ -6285,7 +6290,7 @@ SOCKETS = [('Paint Guide', 'NodeSocketObject', None, None, None),
            ('Paint Surface Clears Grass', 'NodeSocketBool', False, None, None)]
 
 
-def sample(tree: bpy.types.GeometryNodeTree, controls, new, calc):
+def sample(tree: bpy.types.GeometryNodeTree, controls, new, calc, *, with_validity=False):
     link = tree.links.new
     obj = new('GeometryNodeObjectInfo', 'Weight paint guide', 0)
     obj.transform_space = 'ORIGINAL'
@@ -6317,7 +6322,8 @@ def sample(tree: bpy.types.GeometryNodeTree, controls, new, calc):
     enable = calc('MULTIPLY', 'Use valid paint only', 7, sample_uv.outputs['Is Valid'], controls['Use Painted Masks'])
     split = new('FunctionNodeSeparateColor', 'Paint channels', 7)
     link(sample_uv.outputs['Value'], split.inputs[0])
-    return [calc('MULTIPLY', name, 8, enable, split.outputs[i]) for i, (name, _) in enumerate(CHANNELS)]
+    weights = [calc('MULTIPLY', name, 8, enable, split.outputs[i]) for i, (name, _) in enumerate(CHANNELS)]
+    return (weights, enable) if with_validity else weights
 ```
 
 ## paint_tools.py
@@ -6750,6 +6756,252 @@ BAND_RANGES = {dune_field.PRESET: (-5., 5.),
                'BASALT_COAST': (.6, 3.8)}
 ```
 
+## relief_nodes.py
+
+```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Reusable point displacement on the regular grid, upstream of thermal erosion."""
+from math import pi
+import bpy
+from . import paint_masks
+
+SCHEMA = 1
+MASK_PREFIX = "tsg_relief_"
+SOURCES = (
+    ('NOISE', 'Noise', 'Add variation above and below zero'),
+    ('RIDGES', 'Ridges', 'Raise a network of mountain ridges'),
+    ('WAVES', 'Dunes', 'Create rolling bands with adjustable direction'),
+    ('FLAT', 'Plateau', 'Use a constant elevation or offset'),
+    ('IMAGE', 'Heightmap', 'Read elevation from the red channel of an image'),
+)
+BLENDS = (
+    ('ADD', 'Add', 'Add to the current height'),
+    ('SUBTRACT', 'Subtract', 'Subtract from the current height'),
+    ('REPLACE', 'Replace', 'Replace the elevation within the mask'),
+    ('MAX', 'Maximum', 'Only raise the surface'),
+    ('MIN', 'Minimum', 'Only lower the surface'),
+)
+PAINT = [('NONE', 'Off', 'Ignore painted masks')] + [
+    (key, key, label) for key, label in paint_masks.CHANNELS]
+
+# Field order is also the order of the group sockets. Enum values are mapped
+# to indices at the edge of the graph, never persisted as numeric positions.
+INPUTS = {
+    'source': 'Int', 'blend': 'Int', 'opacity': 'Float', 'height': 'Float',
+    'bias': 'Float', 'scale': 'Float', 'detail': 'Float', 'roughness': 'Float',
+    'seed': 'Float', 'rotation': 'Float', 'offset_x': 'Float', 'offset_y': 'Float',
+    'elevation': 'Image', 'midlevel': 'Float', 'flip_y': 'Bool',
+    'use_height': 'Bool', 'low': 'Float', 'high': 'Float', 'height_fade': 'Float',
+    'use_slope': 'Bool', 'min_slope': 'Float', 'max_slope': 'Float', 'slope_fade': 'Float',
+    'use_radius': 'Bool', 'center_x': 'Float', 'center_y': 'Float', 'radius': 'Float',
+    'edge': 'Float', 'use_noise': 'Bool', 'noise_scale': 'Float', 'noise_seed': 'Float',
+    'threshold': 'Float', 'noise_fade': 'Float', 'use_image': 'Bool', 'mask_image': 'Image',
+    'paint': 'Int', 'invert': 'Bool',
+}
+ENUMS = {'source': SOURCES, 'blend': BLENDS, 'paint': PAINT}
+CONTROLS = ('Size X', 'Size Y', 'Paint Guide', 'Use Painted Masks')
+
+
+def build():
+    for tree in bpy.data.node_groups:
+        if tree.get('tsg_relief_core') == SCHEMA and not tree.library:
+            return tree
+    tree = bpy.data.node_groups.new('TSG • Terrain layer', 'GeometryNodeTree')
+    try:
+        _populate(tree)
+        tree['tsg_relief_core'] = SCHEMA
+        return tree
+    except Exception:
+        bpy.data.node_groups.remove(tree)
+        raise
+
+
+def _populate(tree):
+    tree.interface.new_socket(name='Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    for key, kind in [('Geometry', 'Geometry'), ('Size X', 'Float'), ('Size Y', 'Float'),
+                      ('Paint Guide', 'Object'), ('Use Painted Masks', 'Bool'),
+                      ('Mask Attribute', 'String'), ('Enabled', 'Bool'), *INPUTS.items()]:
+        socket = tree.interface.new_socket(name=key, in_out='INPUT', socket_type='NodeSocket' + kind)
+        if hasattr(socket, 'force_non_field') and kind in {'Int', 'Float', 'Bool'}:
+            socket.force_non_field = True
+    rows = {}
+    link = tree.links.new
+
+    def node(kind, label, col):
+        n = tree.nodes.new(kind)
+        n.label = label
+        n.location = (col * 230, -rows.get(col, 0) * 370)
+        rows[col] = rows.get(col, 0) + (2 if kind == 'ShaderNodeTexNoise' else 1)
+        return n
+
+    def plug(value, port):
+        if isinstance(value, bpy.types.NodeSocket):
+            link(value, port)
+        else:
+            port.default_value = value
+
+    def calc(op, label, col, a, b=None):
+        n = node('ShaderNodeMath', label, col)
+        n.operation = op
+        plug(a, n.inputs[0])
+        if b is not None:
+            plug(b, n.inputs[1])
+        return n.outputs[0]
+
+    def choose(test, yes, no, label, col, kind='FLOAT'):
+        n = node('GeometryNodeSwitch', label, col)
+        n.input_type = kind
+        plug(test, n.inputs['Switch'])
+        plug(yes, n.inputs['True'])
+        plug(no, n.inputs['False'])
+        return n.outputs[0]
+
+    def select(index, values, label, col):
+        n = node('GeometryNodeIndexSwitch', label, col)
+        n.data_type = 'FLOAT'
+        while len(n.index_switch_items) < len(values):
+            n.index_switch_items.new()
+        plug(index, n.inputs['Index'])
+        for i, value in enumerate(values):
+            plug(value, n.inputs[i + 1])
+        return n.outputs[0]
+
+    def xyz(x, y, z, label, col):
+        n = node('ShaderNodeCombineXYZ', label, col)
+        for i, component in enumerate((x, y, z)):
+            plug(component, n.inputs[i])
+        return n.outputs[0]
+
+    def noise(coords, scale, seed, detail, roughness, label, col):
+        n = node('ShaderNodeTexNoise', label, col)
+        n.noise_dimensions = '4D'
+        n.normalize = True
+        for port, value in [('Vector', coords), ('W', seed), ('Scale', scale),
+                            ('Detail', detail), ('Roughness', roughness)]:
+            plug(value, n.inputs[port])
+        return n.outputs['Fac']
+
+    def ramp(x, start, end, label, col, reverse=False):
+        n = node('ShaderNodeMapRange', label, col)
+        n.clamp = True
+        n.interpolation_type = 'SMOOTHERSTEP'
+        for port, value in [('Value', x), ('From Min', start), ('From Max', end)]:
+            plug(value, n.inputs[port])
+        if reverse:
+            n.inputs['To Min'].default_value = 1.
+            n.inputs['To Max'].default_value = 0.
+        return n.outputs['Result']
+
+    def band(x, lo, hi, fade, label):
+        first = calc('SUBTRACT', label + ' start', 4, lo, fade)
+        last = calc('ADD', label + ' end', 4, hi, fade)
+        return calc('MULTIPLY', label, 6, ramp(x, first, lo, 'Lower edge', 5),
+                    ramp(x, hi, last, 'Upper edge', 5, True))
+
+    def image_data(image, x, y, label, flip=None):
+        u, v = [calc('ADD', axis + ' center', 7, .5,
+                     calc('DIVIDE', axis + ' coordinate', 6, coord, g['Size ' + axis]))
+                for axis, coord in (('X', x), ('Y', y))]
+        if flip is not None:
+            v = choose(flip, calc('SUBTRACT', 'Flip V', 8, 1., v), v, 'Image orientation', 9)
+        tex = node('GeometryNodeImageTexture', label, 11)
+        tex.extension, tex.interpolation = 'EXTEND', 'Linear'
+        plug(image, tex.inputs['Image'])
+        plug(xyz(u, v, 0., label + ' UV', 10), tex.inputs['Vector'])
+        red = node('FunctionNodeSeparateColor', label + ' • red', 12)
+        link(tex.outputs['Color'], red.inputs[0])
+        info = node('GeometryNodeImageInfo', label + ' • pixels', 10)
+        plug(image, info.inputs['Image'])
+        return red.outputs[0], calc('GREATER_THAN', 'Image loaded', 11, info.outputs['Width'], 0.)
+
+    g = node('NodeGroupInput', 'Layer controls', -3).outputs
+    pos = node('GeometryNodeInputPosition', 'Incoming terrain', -2).outputs[0]
+    split = node('ShaderNodeSeparateXYZ', 'Local axes', -1)
+    link(pos, split.inputs[0])
+    x, y, z = split.outputs[:3]
+    flat = xyz(x, y, 0., 'Footprint', 0)
+    source_xy = xyz(calc('SUBTRACT', 'Local X', 0, x, g['offset_x']),
+                    calc('SUBTRACT', 'Local Y', 0, y, g['offset_y']), 0., 'Source origin', 1)
+    rotate = node('ShaderNodeVectorRotate', 'Direction', 2)
+    rotate.rotation_type, rotate.invert = 'Z_AXIS', True
+    plug(source_xy, rotate.inputs['Vector'])
+    plug(g['rotation'], rotate.inputs['Angle'])
+    coords = rotate.outputs[0]
+    axes = node('ShaderNodeSeparateXYZ', 'Rotated axes', 3)
+    link(coords, axes.inputs[0])
+    field = noise(coords, g['scale'], g['seed'], g['detail'], g['roughness'], 'Relief noise', 4)
+    signed = calc('SUBTRACT', 'Signed noise', 6, calc('MULTIPLY', 'Full range', 5, field, 2.), 1.)
+    ridge = calc('SUBTRACT', 'Ridge profile', 8, 1., calc('ABSOLUTE', 'Fold', 7, signed))
+    phase = calc('MULTIPLY', 'Spacing', 5, axes.outputs['X'], g['scale'])
+    phase = calc('ADD', 'Bend', 7, phase, calc('MULTIPLY', 'Drift', 6, signed, .28))
+    wave = calc('SINE', 'Dunes', 9, calc('MULTIPLY', 'Cycles', 8, phase, 2 * pi))
+    red, valid = image_data(g['elevation'], axes.outputs['X'], axes.outputs['Y'], 'Elevation', g['flip_y'])
+    raster = calc('SUBTRACT', 'Image zero', 13, red, g['midlevel'])
+    shape = select(g['source'], [signed, ridge, wave, 1., raster], 'Terrain source', 14)
+    h = calc('ADD', 'Level', 16, calc('MULTIPLY', 'Amplitude', 15, shape, g['height']), g['bias'])
+
+    # Evaluate all masks on the surface handed to this layer, before changing Z.
+    normal = node('GeometryNodeInputNormal', 'Incoming normal', 0)
+    nz = node('ShaderNodeSeparateXYZ', 'Normal Z', 1)
+    link(normal.outputs[0], nz.inputs[0])
+    slope = calc('ARCCOSINE', 'Slope in radians', 2, nz.outputs['Z'])
+    dist = node('ShaderNodeVectorMath', 'Planar distance', 3)
+    dist.operation = 'DISTANCE'
+    link(flat, dist.inputs[0])
+    link(xyz(g['center_x'], g['center_y'], 0., 'Mask center', 2), dist.inputs[1])
+    edge = calc('ADD', 'Outer radius', 4, g['radius'], g['edge'])
+    radius = ramp(dist.outputs['Value'], g['radius'], edge, 'Radial mask', 5, True)
+    variation = noise(flat, g['noise_scale'], g['noise_seed'], 3., .55, 'Mask noise', 3)
+    start = calc('SUBTRACT', 'Noise lower bound', 5, g['threshold'], g['noise_fade'])
+    end = calc('ADD', 'Noise upper bound', 5, g['threshold'], g['noise_fade'])
+    patch = ramp(variation, start, end, 'Noise mask', 6)
+    mask_red, mask_valid = image_data(g['mask_image'], x, y, 'Mask')
+    clamp = node('ShaderNodeClamp', 'Grayscale 0–1', 13)
+    link(mask_red, clamp.inputs['Value'])
+    channels, paint_valid = paint_masks.sample(tree, g, node, calc, with_validity=True)
+    paint = select(g['paint'], [1., *channels], 'Paint channel', 10)
+    weight = paint
+    for i, (key, signal) in enumerate((
+        ('height', band(z, g['low'], g['high'], g['height_fade'], 'Height mask')),
+        ('slope', band(slope, g['min_slope'], g['max_slope'], g['slope_fade'], 'Slope mask')),
+        ('radius', radius), ('noise', patch), ('image', clamp.outputs[0]),
+    )):
+        mask = choose(g['use_' + key], signal, 1., key.title(), 14)
+        weight = calc('MULTIPLY', 'Intersect ' + key, 15 + i, weight, mask)
+    weight = choose(g['invert'], calc('SUBTRACT', 'Negative', 20, 1., weight), weight, 'Invert masks', 21)
+    # A missing UV sample must stay inactive even when the mask is inverted.
+    painted = calc('GREATER_THAN', 'Uses paint', 19, g['paint'], 0.)
+    valid_paint = choose(painted, paint_valid, 1., 'Valid painted area', 20)
+    strength = calc('MULTIPLY', 'Paint coverage', 21, g['opacity'], valid_paint)
+    weight = calc('MULTIPLY', 'Layer influence', 22, weight, strength)
+    store = node('GeometryNodeStoreNamedAttribute', 'Effective layer mask', 23)
+    store.data_type, store.domain = 'FLOAT', 'POINT'
+    for key, signal in [('Geometry', g['Geometry']), ('Name', g['Mask Attribute']), ('Value', weight)]:
+        plug(signal, store.inputs[key])
+    read = node('GeometryNodeInputNamedAttribute', 'Stored mask', 23)
+    read.data_type = 'FLOAT'
+    link(g['Mask Attribute'], read.inputs['Name'])
+
+    # Mix offsets, so a zero mask always preserves the incoming height exactly.
+    delta = calc('SUBTRACT', 'Absolute level minus Z', 17, h, z)
+    change = select(g['blend'], [h, calc('MULTIPLY', 'Cut', 17, h, -1.), delta,
+                    calc('MAXIMUM', 'Raise only', 18, delta, 0.),
+                    calc('MINIMUM', 'Lower only', 18, delta, 0.)], 'Blend mode', 19)
+    lift = calc('MULTIPLY', 'Masked displacement', 24, change, read.outputs['Attribute'])
+    offset = node('GeometryNodeSetPosition', 'Apply terrain layer', 26)
+    link(store.outputs['Geometry'], offset.inputs['Geometry'])
+    link(xyz(0., 0., lift, 'Vertical only', 25), offset.inputs['Offset'])
+    image_source = calc('GREATER_THAN', 'Uses elevation image', 19, g['source'], 3.5)
+    ok = choose(image_source, valid, True, 'Elevation available', 20, 'BOOLEAN')
+    mask_ok = choose(g['use_image'], mask_valid, True, 'Mask available', 20, 'BOOLEAN')
+    ok = choose(mask_ok, ok, False, 'Check image dependencies', 21, 'BOOLEAN')
+    can_paint = choose(painted, g['Use Painted Masks'], True, 'Paint enabled', 21, 'BOOLEAN')
+    ok = choose(can_paint, ok, False, 'Check paint guide', 22, 'BOOLEAN')
+    active = choose(g['Enabled'], ok, False, 'Visible', 24, 'BOOLEAN')
+    result = choose(active, offset.outputs[0], g['Geometry'], 'Bypass inactive layer', 27, 'GEOMETRY')
+    link(result, node('NodeGroupOutput', 'Surface', 28).inputs[0])
+```
+
 ## road_tools.py
 
 ```python
@@ -6922,6 +7174,426 @@ class TSG_OT_finish_road(bpy.types.Operator):
 CLASSES = (TSG_OT_draw_valley, TSG_OT_draw_road, TSG_OT_draw_outcrop, TSG_OT_finish_road)
 ```
 
+## terrain_layers.py
+
+```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Editable terrain layers. Only changes to the list rewire the generator."""
+from math import radians
+from uuid import uuid4
+import bpy
+from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty,
+                       IntProperty, PointerProperty, StringProperty)
+from . import operators, relief_nodes as core, vegetation
+
+KEY = 'tsg_relief_uid'
+
+
+def _private_tree(obj):
+    mod = operators.modifier(obj)
+    if not mod:
+        raise ValueError('Select a terrain generator.')
+    tree = mod.node_group
+    # Shift+D shares the modifier tree until the first independent edit.
+    if tree.users > 1 or tree.library:
+        mod.node_group = tree.copy()
+    return mod.node_group
+
+
+def _enabled(stack, layer):
+    return layer.uid == stack.solo if stack.solo else layer.enabled
+
+
+def _write(node, layer, stack):
+    node.label = layer.name
+    node.inputs['Enabled'].default_value = _enabled(stack, layer)
+    for key in core.INPUTS:
+        value = getattr(layer, key)
+        if key in core.ENUMS:
+            value = next(i for i, item in enumerate(core.ENUMS[key]) if item[0] == value)
+        node.inputs[key].default_value = value
+    node.inputs['Mask Attribute'].default_value = core.MASK_PREFIX + layer.uid
+
+
+def _update(layer, context):
+    obj = layer.id_data
+    if not layer.uid or not obj or not obj.is_editable or not operators.modifier(obj):
+        return
+    tree = _private_tree(obj)
+    node = tree.nodes.get(core.MASK_PREFIX + layer.uid)
+    if not node or node.get(KEY) != layer.uid:
+        node = next((n for n in tree.nodes if n.get(KEY) == layer.uid), None)
+    if node:
+        _write(node, layer, obj.tsg_relief)
+        if not _enabled(obj.tsg_relief, layer):
+            _stop_if_previewed(obj, layer)
+        obj.update_tag()
+
+
+def _float(name, default, low, high, **kw):
+    return FloatProperty(name=name, default=default, min=low, max=high,
+                         options=set(), update=_update, **kw)
+
+
+def _toggle(name, default=False):
+    return BoolProperty(name=name, default=default, options=set(), update=_update)
+
+
+class TSG_PG_relief_layer(bpy.types.PropertyGroup):
+    uid: StringProperty(options={'HIDDEN'})
+    name: StringProperty(name='Name', default='Layer', options=set(), update=_update)
+    enabled: _toggle('Enabled', True)
+    source: EnumProperty(name='Source', items=core.SOURCES, options=set(), update=_update)
+    blend: EnumProperty(name='Blend', items=core.BLENDS, options=set(), update=_update)
+    opacity: _float('Opacity', 1., 0., 1., subtype='FACTOR')
+    height: _float('Height', 1., -100000., 100000., unit='LENGTH')
+    bias: _float('Bias', 0., -100000., 100000., unit='LENGTH')
+    scale: _float('Scale', .15, .00001, 1000., soft_max=1., precision=4)
+    detail: _float('Detail', 4., 0., 15.)
+    roughness: _float('Roughness', .5, 0., 1.)
+    seed: IntProperty(name='Seed', default=1, min=0, max=100000, options=set(), update=_update)
+    rotation: _float('Rotation', 0., radians(-360), radians(360), subtype='ANGLE')
+    offset_x: _float('Offset X', 0., -100000., 100000., unit='LENGTH')
+    offset_y: _float('Offset Y', 0., -100000., 100000., unit='LENGTH')
+    elevation: PointerProperty(name='Heightmap', type=bpy.types.Image, update=_update)
+    midlevel: _float('Midlevel', .5, 0., 1.)
+    flip_y: _toggle('Flip Y')
+    use_height: _toggle('Height mask')
+    low: _float('Min height', 0., -100000., 100000., unit='LENGTH')
+    high: _float('Max height', 5., -100000., 100000., unit='LENGTH')
+    height_fade: _float('Fade', 1., .0001, 100000., unit='LENGTH')
+    use_slope: _toggle('Slope mask')
+    min_slope: _float('Min slope', radians(20), 0., radians(90), subtype='ANGLE')
+    max_slope: _float('Max slope', radians(90), 0., radians(90), subtype='ANGLE')
+    slope_fade: _float('Fade', radians(6), radians(.01), radians(90), subtype='ANGLE')
+    use_radius: _toggle('Radial mask')
+    center_x: _float('Center X', 0., -100000., 100000., unit='LENGTH')
+    center_y: _float('Center Y', 0., -100000., 100000., unit='LENGTH')
+    radius: _float('Radius', 3., 0., 100000., unit='LENGTH')
+    edge: _float('Fade', 2., .0001, 100000., unit='LENGTH')
+    use_noise: _toggle('Noise mask')
+    noise_scale: _float('Scale', .12, .00001, 1000., soft_max=1., precision=4)
+    noise_seed: IntProperty(name='Mask seed', default=12, min=0, max=100000, options=set(), update=_update)
+    threshold: _float('Threshold', .5, 0., 1.)
+    noise_fade: _float('Fade', .12, .0001, 1.)
+    use_image: _toggle('Image mask')
+    mask_image: PointerProperty(name='Mask', type=bpy.types.Image, update=_update)
+    paint: EnumProperty(name='Paint channel', items=core.PAINT, options=set(), update=_update)
+    invert: _toggle('Invert mask')
+
+
+class TSG_PG_relief_stack(bpy.types.PropertyGroup):
+    layers: CollectionProperty(type=TSG_PG_relief_layer)
+    active: IntProperty(default=0, min=0, options=set())
+    solo: StringProperty(options={'HIDDEN'})
+
+
+def _endpoints(tree):
+    # In 2.31 the runoff store receives the raster result. Follow only nodes
+    # owned by this stack, preserving any custom nodes before it.
+    end = next((n for n in tree.nodes if n.bl_idname == 'GeometryNodeStoreNamedAttribute'
+                and n.inputs['Name'].default_value == 'tsg_flow'), None)
+    controls = next((n for n in tree.nodes if n.type == 'GROUP_INPUT'
+                     and all(n.outputs.get(k) for k in core.CONTROLS)), None)
+    if not end or not controls:
+        raise ValueError('Missing terrain layer input. Check the generator graph or use Upgrade Terrain.')
+    target = end.inputs['Geometry']
+    port, existing = target, {}
+    while port.is_linked:
+        src = port.links[0].from_socket
+        node = src.node
+        key = node.get(KEY)
+        if not key:
+            if any(n.get(KEY) and n.get(KEY) not in existing for n in tree.nodes):
+                raise ValueError('Restore the original terrain layer links before changing the stack.')
+            return src, target, controls, existing
+        if key in existing or len(src.links) != 1:
+            break
+        existing[key] = node
+        port = node.inputs['Geometry']
+    raise ValueError('A terrain layer connection is broken or branched.')
+
+
+def _wire(obj, tree, endpoints, template):
+    stack = obj.tsg_relief
+    incoming, target, ctrl, existing = endpoints
+    for index, layer in enumerate(stack.layers):
+        node = existing.pop(layer.uid, None)
+        if not node:
+            node = tree.nodes.new('GeometryNodeGroup')
+            node.node_tree = template
+            node[KEY] = layer.uid
+            node.name = core.MASK_PREFIX + layer.uid
+            node.width = 205
+            for key in core.CONTROLS:
+                tree.links.new(ctrl.outputs[key], node.inputs[key])
+            for port in list(node.inputs)[1:]:
+                port.hide = True
+        node.location = (index * 270 - 1100, 7700)
+        _write(node, layer, stack)
+        tree.links.new(incoming, node.inputs['Geometry'])
+        incoming = node.outputs['Geometry']
+    tree.links.new(incoming, target)
+    for node in existing.values():
+        tree.nodes.remove(node)
+    obj.update_tag()
+
+
+def _stop_if_previewed(obj, layer):
+    if vegetation.preview_name(operators.modifier(obj)) == core.MASK_PREFIX + layer.uid:
+        vegetation.stop_preview(obj)
+
+
+def _append(stack, name, **values):
+    item = stack.layers.add()
+    item.name = name
+    for key, value in values.items():
+        setattr(item, key, value)
+    item.uid = uuid4().hex[:12]
+    return item
+
+
+def _example(obj):
+    stack, mod = obj.tsg_relief, operators.modifier(obj)
+    span = min(operators.socket(mod, k).value for k in ('Size X', 'Size Y'))
+    _append(stack, '01 • Ridges', source='RIDGES', seed=17, height=span * .095,
+            scale=3.1 / span, detail=4., use_noise=True, noise_scale=2.3 / span)
+    _append(stack, '02 • Rock detail', source='NOISE', seed=52, scale=12. / span,
+            height=span * .028, detail=3., use_slope=True)
+    _append(stack, '03 • Plateau', source='FLAT', blend='REPLACE', height=span * .075,
+            use_radius=True, center_x=-span * .12, radius=span * .115, edge=span * .12)
+    stack.active = 2
+
+
+class TSG_OT_relief(bpy.types.Operator):
+    bl_idname = 'object.tsg_relief'
+    bl_label = 'Terrain Layers'
+    bl_options = {'UNDO'}
+    action: EnumProperty(items=[
+        ('ADD', 'Add layer', 'Insert after the selected terrain layer'),
+        ('COPY', 'Duplicate', 'Copy this layer and all its mask settings'),
+        ('REMOVE', 'Remove', 'Remove the selected terrain layer'),
+        ('UP', 'Move up', 'Apply this layer earlier'), ('DOWN', 'Move down', 'Apply this layer later'),
+        ('SOLO', 'Solo', 'Show only this layer on top of the base terrain'),
+        ('PREVIEW', 'Preview mask', 'Show the combined mask including layer opacity'),
+        ('EXAMPLE', 'Example', 'Add mountain ridges, rocky slopes and a flat plateau'),
+    ])
+    source: EnumProperty(items=core.SOURCES, name='Source', options={'SKIP_SAVE'})
+    index: IntProperty(default=-1, options={'SKIP_SAVE'})
+
+    @classmethod
+    def description(cls, context, props):
+        return props.bl_rna.properties['action'].enum_items[props.action].description
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        mod = operators.modifier(obj)
+        return bool(mod and mod.node_group.get('tsg_version', 0) >= 22
+                    and obj.mode == 'OBJECT' and obj.is_editable)
+
+    def execute(self, context):
+        obj = context.active_object
+        stack = obj.tsg_relief
+        layers = stack.layers
+        count = len(layers)
+        index = self.index if self.index >= 0 else min(stack.active, count - 1)
+        action = self.action
+        if action == 'EXAMPLE' and count:
+            return {'CANCELLED'}
+        if action not in {'ADD', 'EXAMPLE'} and not 0 <= index < count:
+            return {'CANCELLED'}
+        if action == 'PREVIEW':
+            layer = layers[index]
+            if not _enabled(stack, layer):
+                self.report({'WARNING'}, 'Enable this layer or end Solo first.')
+                return {'CANCELLED'}
+            vegetation.toggle_preview(context, obj, core.MASK_PREFIX + layer.uid)
+            return {'FINISHED'}
+        try:
+            tree = _private_tree(obj)
+            endpoints = _endpoints(tree)
+            template = core.build()
+        except (RuntimeError, ValueError, KeyError, TypeError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        if action == 'EXAMPLE':
+            _example(obj)
+        elif action in {'ADD', 'COPY'}:
+            if action == 'COPY':
+                source = layers[index]
+                _append(stack, source.name + ' • copy', enabled=source.enabled,
+                        **{k: getattr(source, k) for k in core.INPUTS})
+            else:
+                title = next(title for key, title, _ in core.SOURCES if key == self.source)
+                defaults = dict(source=self.source, seed=1 + count * 13)
+                if self.source == 'FLAT':
+                    span = min(operators.socket(operators.modifier(obj), k).value for k in ('Size X', 'Size Y'))
+                    defaults.update(blend='REPLACE', use_radius=True, radius=span * .12, edge=span * .08)
+                _append(stack, title + ' ' + str(count + 1), **defaults)
+            stack.active = index + 1
+            layers.move(count, stack.active)
+            stack.solo = ''
+        elif action == 'REMOVE':
+            _stop_if_previewed(obj, layers[index])
+            if layers[index].uid == stack.solo:
+                stack.solo = ''
+            layers.remove(index)
+            stack.active = max(0, min(index, count - 2))
+        elif action in {'UP', 'DOWN'}:
+            dest = index + (-1 if action == 'UP' else 1)
+            if not 0 <= dest < count:
+                return {'CANCELLED'}
+            layers.move(index, dest)
+            stack.active = dest
+        elif action == 'SOLO':
+            stack.solo = '' if stack.solo == layers[index].uid else layers[index].uid
+            stack.active = index
+            for layer in layers:
+                if not _enabled(stack, layer):
+                    _stop_if_previewed(obj, layer)
+        _wire(obj, tree, endpoints, template)
+        return {'FINISHED'}
+
+
+ICONS = {'NOISE': 'MOD_NOISE', 'RIDGES': 'RNDCURVE', 'WAVES': 'MOD_WAVE',
+         'FLAT': 'MESH_PLANE', 'IMAGE': 'IMAGE_DATA'}
+
+
+def _button(layout, action, icon, text='', **kw):
+    op = layout.operator('object.tsg_relief', text=text, icon=icon, **kw)
+    op.action = action
+    return op
+
+
+class TSG_MT_relief_add(bpy.types.Menu):
+    bl_label = 'Add terrain layer'
+    bl_idname = 'TSG_MT_relief_add'
+
+    def draw(self, context):
+        for key, title, _ in core.SOURCES:
+            _button(self.layout, 'ADD', ICONS[key], title).source = key
+
+
+class TSG_UL_relief(bpy.types.UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.prop(item, 'enabled', text='', emboss=False,
+                 icon='HIDE_OFF' if item.enabled else 'HIDE_ON')
+        solo = data.solo == item.uid
+        _button(row, 'SOLO', 'SOLO_ON' if solo else 'SOLO_OFF',
+                emboss=False, depress=solo).index = index
+        name = row.row(align=True)
+        name.active = _enabled(data, item)
+        name.prop(item, 'name', text='', emboss=False, icon=ICONS[item.source])
+        name.label(text=f'{item.opacity:.0%}')
+
+
+def _draw_image(layout, layer, key):
+    layout.template_ID(layer, key, open='image.open')
+    image = getattr(layer, key)
+    if not image:
+        layout.label(text='Choose an image to activate this layer.', icon='INFO')
+    elif image.colorspace_settings.name != 'Non-Color':
+        layout.prop(image.colorspace_settings, 'name', text='Color Space')
+        layout.label(text='Use Non-Color for heights and masks.', icon='INFO')
+
+
+def _mask_controls(layout, layer, obj):
+    for key, controls in (
+        ('height', ('low', 'high', 'height_fade')),
+        ('slope', ('min_slope', 'max_slope', 'slope_fade')),
+        ('radius', ('center_x', 'center_y', 'radius', 'edge')),
+        ('noise', ('noise_scale', 'threshold', 'noise_fade', 'noise_seed')),
+        ('image', ()),
+    ):
+        layout.prop(layer, 'use_' + key)
+        if not getattr(layer, 'use_' + key):
+            continue
+        box = layout.box().column(align=True)
+        if key == 'image':
+            _draw_image(box, layer, 'mask_image')
+            continue
+        if key in {'height', 'slope'} and getattr(layer, controls[0]) > getattr(layer, controls[1]):
+            box.label(text='The lower limit exceeds the upper limit.', icon='ERROR')
+        for prop in controls:
+            box.prop(layer, prop)
+    layout.prop(layer, 'paint')
+    if layer.paint != 'NONE':
+        mod = operators.modifier(obj)
+        if not operators.socket(mod, 'Paint Guide').value:
+            layout.label(text='Create a guide in Paint & Scatter first.', icon='INFO')
+        elif not operators.socket(mod, 'Use Painted Masks').value:
+            layout.prop(operators.socket(mod, 'Use Painted Masks'), 'value', text='Use Painted Masks')
+    layout.prop(layer, 'invert')
+
+
+def draw(layout, obj, mod, preview):
+    stack = obj.tsg_relief
+    count = len(stack.layers)
+    header, body = layout.panel('tsg_terrain_layers', default_closed=False)
+    header.label(text='Terrain Layers' + (f'  ({count})' if count else ''), icon='MOD_DISPLACE')
+    if not body:
+        return
+    if mod.node_group.get('tsg_version', 0) < 22:
+        body.operator('object.tsg_upgrade', text='Upgrade Terrain', icon='FILE_REFRESH')
+        return
+    body.enabled = obj.mode == 'OBJECT' and obj.is_editable
+    row = body.row(align=True)
+    row.menu('TSG_MT_relief_add', text='Add Layer', icon='ADD')
+    if not count:
+        _button(row, 'EXAMPLE', 'PRESET', 'Example • 3 Layers')
+        return
+    _button(row, 'COPY', 'DUPLICATE')
+    _button(row, 'REMOVE', 'REMOVE')
+    index = min(stack.active, count - 1)
+    layer = stack.layers[index]
+    row = body.row()
+    row.template_list('TSG_UL_relief', '', stack, 'layers', stack, 'active',
+                      rows=min(max(2, count), 5), sort_lock=True)
+    col = row.column(align=True)
+    for action, icon, can_move in [('UP', 'TRIA_UP', index > 0), ('DOWN', 'TRIA_DOWN', index + 1 < count)]:
+        r = col.row()
+        r.enabled = can_move
+        _button(r, action, icon)
+    if stack.solo:
+        solo_index = next((i for i, x in enumerate(stack.layers) if x.uid == stack.solo), -1)
+        if solo_index >= 0:
+            _button(body, 'SOLO', 'SOLO_ON', 'End Solo • ' + stack.layers[solo_index].name,
+                    depress=True).index = solo_index
+    col = body.column(align=True)
+    col.prop(layer, 'source')
+    col.prop(layer, 'blend')
+    col.prop(layer, 'opacity', slider=True)
+    col.prop(layer, 'height', text='Level' if layer.source == 'FLAT' else 'Height')
+    col.prop(layer, 'bias')
+    if layer.source == 'IMAGE':
+        _draw_image(body, layer, 'elevation')
+        body.prop(layer, 'midlevel')
+        body.prop(layer, 'flip_y')
+    elif layer.source != 'FLAT':
+        for k in ('scale', 'detail', 'roughness', 'seed'):
+            col.prop(layer, k)
+    if layer.source != 'FLAT':
+        head, transform = body.panel('tsg_relief_transform', default_closed=True)
+        head.label(text='Transform', icon='ORIENTATION_LOCAL')
+        if transform:
+            for k in ('offset_x', 'offset_y', 'rotation'):
+                transform.prop(layer, k)
+    body.separator()
+    active = preview == core.MASK_PREFIX + layer.uid
+    row = body.row()
+    row.enabled = active or _enabled(stack, layer)
+    _button(row, 'PREVIEW', 'HIDE_OFF', 'End Mask Preview' if active else 'Preview Mask', depress=active)
+    head, masks = body.panel('tsg_relief_masks', default_closed=False)
+    head.label(text='Layer Masks', icon='MOD_MASK')
+    if masks:
+        _mask_controls(masks, layer, obj)
+
+
+CLASSES = (TSG_PG_relief_layer, TSG_PG_relief_stack, TSG_OT_relief, TSG_MT_relief_add, TSG_UL_relief)
+```
+
 ## terrain_processes.py
 
 ```python
@@ -7046,6 +7718,8 @@ def build(tree: bpy.types.GeometryNodeTree, surface, inputs):
     plug(z, baseline.inputs['Start Z'])
     loop = node('GeometryNodeRepeatInput', 'Current surface', 3)
     end = node('GeometryNodeRepeatOutput', 'Relaxed surface', 15)
+    # Blender may translate the default repeat item when data names are localized.
+    end.repeat_items[0].name = 'Geometry'
     loop.pair_with_output(end)
     plug(inputs['Thermal Steps'], loop.inputs['Iterations'])
     plug(baseline.outputs['Geometry'], loop.inputs['Geometry'])
@@ -7398,7 +8072,7 @@ class Planes:
 """Viewport panel directly exposes modifier inputs."""
 import bpy
 from . import adaptive_topology as topo
-from . import presets, dune_field, wet_shoreline
+from . import presets, dune_field, wet_shoreline, terrain_layers
 from . import vegetation, mesh_detail, custom_materials, operators, nodes_builder, landscape_masks, layer_materials, road_tools, outcrop, paint_tools, paint_masks, asset_scatter
 
 
@@ -7470,7 +8144,9 @@ class TSG_PT_panel(bpy.types.Panel):
             layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Wet Shoreline', icon='FILE_REFRESH')
         preview = vegetation.preview_name(mod)
         if preview:
-            title = preview.removeprefix('GeoScatter_')
+            title = next((layer.name for layer in obj.tsg_relief.layers
+                          if preview == terrain_layers.core.MASK_PREFIX + layer.uid),
+                         preview.removeprefix('GeoScatter_'))
             layout.operator('object.tsg_vegetation', text='End Topology Preview' if preview == topo.LEVEL else 'End Mask Preview • ' + title, icon='HIDE_OFF').action = 'END'
         if obj.tsg_landscape.preview_mask:
             layout.prop(obj.tsg_landscape, 'preview_mask', text='Mask Preview', toggle=True, icon='HIDE_OFF')
@@ -7493,6 +8169,7 @@ class TSG_PT_panel(bpy.types.Panel):
             for name in names:
                 ident=ids.get(name)
                 if ident: box.prop(getattr(mod.properties.inputs,ident),'value',text=name)
+        terrain_layers.draw(layout, obj, mod, preview)
         if topo.ON in ids:
             head, box = layout.panel('tsg_topology', default_closed=True)
             toggle = operators.socket(mod, topo.ON)
@@ -8416,6 +9093,25 @@ def stop_preview(obj):
                         shading.type = mode
 
 
+def toggle_preview(context, obj, name):
+    """Share the viewport override between terrain, topology and vegetation."""
+    from .operators import modifier, set_input
+    mod = modifier(obj)
+    if not name or preview_name(mod) == name:
+        stop_preview(obj)
+        return
+    if obj.tsg_landscape.preview_mask:
+        obj.tsg_landscape.preview_mask = False
+    set_input(mod, masks.PREVIEW_MAT, weight_material(name))
+    set_input(mod, masks.PREVIEW_ON, True)
+    obj.update_tag(refresh={'OBJECT', 'DATA'})
+    if not bpy.app.background and context.area and context.area.type == 'VIEW_3D':
+        shading = context.space_data.shading
+        if shading.type in {'SOLID','WIREFRAME'}:
+            _views[obj.session_uid] = (context.area.as_pointer(), shading.type)
+            shading.type = 'MATERIAL'
+
+
 class TSG_OT_vegetation(bpy.types.Operator):
     bl_idname = 'object.tsg_vegetation'
     bl_label = 'Geo-Scatter • Vegetation'
@@ -8439,9 +9135,7 @@ class TSG_OT_vegetation(bpy.types.Operator):
         return ready(modifier(context.active_object))
 
     def execute(self, context):
-        from .operators import modifier, set_input
         obj = context.active_object
-        mod = modifier(obj)
         if self.action in {'FIT', 'COPY'}:
             if not set_profile(context, obj, self.action):
                 self.report({'WARNING'}, 'Terrain height is missing.')
@@ -8450,19 +9144,7 @@ class TSG_OT_vegetation(bpy.types.Operator):
         name = masks.GRASS if self.action == 'GRASS' else masks.LOWGROUND
         if self.action == 'TOPOLOGY':
             name = topo.LEVEL
-        if self.action == 'END' or preview_name(mod) == name:
-            stop_preview(obj)
-            return {'FINISHED'}
-        if obj.tsg_landscape.preview_mask:
-            obj.tsg_landscape.preview_mask = False
-        set_input(mod, masks.PREVIEW_MAT, weight_material(name))
-        set_input(mod, masks.PREVIEW_ON, True)
-        obj.update_tag(refresh={'OBJECT', 'DATA'})
-        if not bpy.app.background and context.area and context.area.type == 'VIEW_3D':
-            shading = context.space_data.shading
-            if shading.type in {'SOLID','WIREFRAME'}:
-                _views[obj.session_uid] = (context.area.as_pointer(), shading.type)
-                shading.type = 'MATERIAL'
+        toggle_preview(context, obj, '' if self.action == 'END' else name)
         return {'FINISHED'}
 
 
