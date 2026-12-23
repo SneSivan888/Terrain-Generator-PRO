@@ -15,6 +15,20 @@ def test_terrain(bpy, addon):
     terrain = bpy.context.active_object
     modifier = addon.operators.modifier(terrain)
     assert modifier.node_group["tsg_generator"]
+    assert terrain["tsg_preset"] == "MOUNTAINS"
+    shape = terrain.tsg_extent
+    assert shape.extend and shape.auto_vertices
+    assert (shape.size_x, shape.size_y, shape.vertices_x, shape.vertices_y) == (40., 40., 240, 240)
+    expected = {
+        "Height": 7., "Offset": 0., "Seed": 1., "Scale": .021, "Detail": 5.,
+        "Roughness": .52, "Lacunarity": 2., "Warp": 1.5, "Wind Direction": 0.,
+        "Ridges": .65, "Island": .19, "Coast Irregularity": .35, "Terraces": 0.,
+        "Terrace Step": 1., "Erosion Detail": .24, "Smooth": .2,
+        "Clamp Min": -12., "Clamp Max": 15.,
+    }
+    for key, value in expected.items():
+        assert abs(addon.operators.socket(modifier, key).value - value) < 1e-6, key
+    print("Generate Terrain defaults passed", flush=True)
     for axis in "XY":
         addon.operators.set_input(modifier, "Vertices " + axis, 48)
 
@@ -186,6 +200,137 @@ def test_dunes(bpy, addon):
     print("Dune Field controls, terrain attributes and preset switching passed", flush=True)
 
 
+def test_layer_textures(bpy, addon):
+    """Check actual elevations and independently editable texture modes."""
+    terrain = bpy.context.active_object
+    stack = terrain.tsg_relief
+    tree = addon.operators.modifier(terrain).node_group
+
+    def apply(action, **kw):
+        assert bpy.ops.object.tsg_relief(action=action, **kw) == {"FINISHED"}
+
+    def heights():
+        mesh = terrain.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        values = [v.co.z for v in mesh.vertices]
+        assert len(values) == 64 * 64
+        return values
+
+    base = heights()
+    results = set()
+    for source, mode, value in (("NOISE", "fractal", "RIDGED_MULTIFRACTAL"),
+                                ("MAGIC", "depth", 5),
+                                ("VORONOI", "feature", "DISTANCE_TO_EDGE"),
+                                ("WAVE", "wave_type", "RINGS")):
+        apply("ADD", source=source)
+        layer = stack.layers[0]
+        layer.blend = "REPLACE"
+        initial = heights()
+        assert initial != base and max(initial) > min(initial), source
+        results.add(tuple(initial))
+        layer.seed += 1
+        seeded = heights()
+        assert seeded != initial, source
+        setattr(layer, mode, value)
+        changed = heights()
+        assert changed != seeded, source
+        layer.midlevel = .25
+        assert all(abs(a - b - .5) < 1e-5 for a, b in zip(heights(), changed)), source
+        apply("REMOVE")
+    assert len(results) == 4 and heights() == base
+
+    apply("ADD", source="NOISE")
+    layer = stack.layers[0]
+    assert layer.dimensions == "2D" and layer.fractal == "FBM" and layer.normalize
+    layer.dimensions = "3D"
+    layer.lacunarity = 2.7
+    layer.distortion = .3
+    original = heights()
+    apply("COPY")
+    apply("SOLO", index=1)
+    assert heights() == original
+    stack.layers[1].source = "VORONOI"
+    assert heights() != original
+    apply("SOLO", index=0)
+    assert heights() == original
+    for node in tree.nodes:
+        if node.get("tsg_relief_uid"):
+            assert all(node.inputs[key].is_linked for key in ("Geometry", "Size X", "Size Y",
+                                                              "Paint Guide", "Use Painted Masks"))
+    apply("REMOVE")
+    apply("REMOVE")
+    assert heights() == base
+    print("Noise, Magic, Voronoi, Wave, midlevel and independent copies passed", flush=True)
+
+
+def test_warped_layer(bpy, addon):
+    """Check domain mapping, the two height systems and live layer masks."""
+    from math import isfinite
+    obj = bpy.context.active_object
+    mod = addon.operators.modifier(obj)
+    stack = obj.tsg_relief
+
+    def apply(action, **kw):
+        assert bpy.ops.object.tsg_relief(action=action, **kw) == {"FINISHED"}
+
+    def mesh():
+        return obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+
+    def heights():
+        values = [v.co.z for v in mesh().vertices]
+        assert len(values) == 64 * 64 and all(map(isfinite, values))
+        return values
+
+    base = heights()
+    apply("WARP")
+    layer = stack.layers[0]
+    assert layer.use_warp and layer.height_mode == "SCALED"
+    layer.blend = "REPLACE"
+    original = heights()
+    assert original != base and max(original) > min(original)
+    layer.warp_y.seed = 1
+    seeded = heights()
+    assert seeded != original
+    layer.height_offset = .25
+    assert all(abs(a - b - .25) < 1e-5 for a, b in zip(heights(), seeded))
+    layer.height_offset = 0.
+    span = min(addon.operators.socket(mod, k).value for k in ("Size X", "Size Y"))
+    stack.global_height = span * .1
+    stack.auto_height = False
+    assert all(abs(a - b * .5) < 1e-5 for a, b in zip(heights(), seeded))
+    stack.auto_height = True
+    layer.warp_x.source = "VORONOI"
+    layer.warp_x.feature = "SMOOTH_F1"
+    layer.warp_y.source = "MAGIC"
+    layer.warp_y.depth = 4
+    layer.warp_x.scale_y = 1.3
+    layer.warp_y.rotation = .8
+    changed = heights()
+    assert changed != seeded
+    apply("COPY")
+    apply("SOLO", index=1)
+    assert heights() == changed
+    stack.layers[1].warp_y.source = "WAVE"
+    assert heights() != changed
+    apply("REMOVE")
+    assert heights() == changed
+    layer = stack.layers[0]
+    layer.use_radius = True
+    layer.radius = 30.
+    layer.mix_factor = .5
+    apply("SCATTER")
+    assert heights()[0] == base[0]
+    weights = [x.value for x in mesh().attributes[layer.scatter_group].data]
+    assert min(weights) == 0. and max(weights) == .5
+    layer.warp_y.seed = 19
+    assert weights == [x.value for x in mesh().attributes[layer.scatter_group].data]
+    layer.use_warp = False
+    layer.height_mode = "CLASSIC"
+    assert heights() != base
+    apply("REMOVE")
+    assert heights() == base
+    print("Domain warping, scaled height, independent copies and live masks passed", flush=True)
+
+
 def test_terrain_layers(bpy, addon):
     """Keep the original Dune Field editable underneath the relief stack."""
     ops = addon.operators
@@ -324,6 +469,75 @@ def test_layer_scatter(bpy, addon):
     print("Live Geo-Scatter layer masks, duplicates, mesh weights and cleanup passed", flush=True)
 
 
+def test_extend_terrain(bpy, addon):
+    """The Shape controls extend the field on a fixed, centered lattice."""
+    assert bpy.ops.mesh.tsg_generate() == {"FINISHED"}
+    obj = bpy.context.active_object
+    ops = addon.operators
+    mod = ops.modifier(obj)
+    shape = obj.tsg_extent
+    ops.set_input(mod, ops.adaptive_topology.ON, False)
+    shape.vertices_x, shape.vertices_y = 40, 41
+    assert shape.extend and shape.auto_vertices
+
+    def snapshot():
+        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        nx, ny = shape.vertices_x, shape.vertices_y
+        points = [tuple(v.co) for v in mesh.vertices]
+        water = ops.socket(mod, "Show Water").value
+        assert len(points) == nx * ny + (4 if water else 0)
+        if water:
+            assert max(v[0] for v in points[:4]) == shape.size_x / 2
+            assert max(v[1] for v in points[:4]) == shape.size_y / 2
+        land = points[-nx * ny:]
+        assert all(abs(land[-1][i] - side / 2) < 1e-4 for i, side in enumerate((shape.size_x, shape.size_y)))
+        return [land[x * ny:(x + 1) * ny] for x in range(nx)]
+
+    def check_center(original, extended, margin=0):
+        dx = (len(extended) - len(original)) // 2
+        dy = (len(extended[0]) - len(original[0])) // 2
+        for x in range(margin, len(original) - margin):
+            for y in range(margin, len(original[0]) - margin):
+                assert original[x][y] == extended[x + dx][y + dy], (x, y)
+        assert len({p[2] for p in extended[0]}) > 1
+
+    assert bpy.ops.object.tsg_preset(choice="DUNE_FIELD") == {"FINISHED"}
+    sx, sy = shape.size_x, shape.size_y
+    base = snapshot()
+    shape.size_x = sx * 1.53
+    assert (shape.vertices_x, shape.vertices_y) == (62, 41)
+    check_center(base, snapshot())
+    shape.size_x = sx
+    assert snapshot() == base
+
+    # A layer added after expansion must still use the original pattern size.
+    shape.size_x = sx * 2
+    shape.size_y = sy * 2
+    assert bpy.ops.object.tsg_relief(action="WARP") == {"FINISHED"}
+    obj.tsg_relief.layers[0].blend = "REPLACE"
+    obj.tsg_relief.layers[0].warp_y.seed = 1
+    expanded = snapshot()
+    shape.size_x, shape.size_y = sx, sy
+    check_center(snapshot(), expanded)
+    assert bpy.ops.object.tsg_relief(action="REMOVE") == {"FINISHED"}
+    assert bpy.ops.object.tsg_preset(choice="ISLANDS") == {"FINISHED"}
+    original = snapshot()
+    shape.size_x, shape.size_y = sx * 1.5, sy * 1.5
+    # Smoothing and normals gain new neighbors at the old boundary.
+    enlarged = snapshot()
+    for x in range(6, 34):
+        for y in range(6, 35):
+            assert original[x][y] == enlarged[x + 10][y + 10]
+    shape.auto_vertices = False
+    count = shape.vertices_x
+    shape.size_x = sx
+    assert shape.vertices_x == count
+    shape.extend = False
+    assert addon.extent.span(mod) == min(shape.size_x, shape.size_y)
+    assert addon.extent._grid(10000., .1, 0) == (ops.dune_field.MAX_RESOLUTION, 0., True)
+    print("Centered extension, new layers, odd/even spacing, islands and water passed", flush=True)
+
+
 def check(archive, directory):
     os.environ["BLENDER_USER_DATAFILES"] = str(directory / "datafiles")
     with ZipFile(archive) as package:
@@ -340,9 +554,12 @@ def check(archive, directory):
         test_terrain(bpy, addon)
         test_wet_shoreline(bpy, addon)
         test_dunes(bpy, addon)
+        test_layer_textures(bpy, addon)
+        test_warped_layer(bpy, addon)
         test_terrain_layers(bpy, addon)
         test_layer_scatter(bpy, addon)
         test_shore_upgrade(bpy, addon)
+        test_extend_terrain(bpy, addon)
     finally:
         addon.unregister()
 

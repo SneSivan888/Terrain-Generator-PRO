@@ -100,7 +100,8 @@ def apply_recipe(obj, preset: str, reset_common: bool = True, *, keep_surface: b
         if dune_field.ENABLED not in available:
             raise ValueError('Use Upgrade Terrain before choosing Dune Field')
         # Match the original 10 m relief on a 200 m field without resizing existing terrain.
-        span = min(socket(mod, 'Size ' + axis).value for axis in 'XY')
+        from . import extent
+        span = extent.span(mod)
         values = {**values, 'Height': span * .05}
     if preset in materials.LANDFORM_SURFACES and 'Thermal Steps' not in available:
         raise ValueError('Upgrade this terrain for heightmaps and erosion first')

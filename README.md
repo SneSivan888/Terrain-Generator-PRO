@@ -57,7 +57,9 @@ When a release is available, click **Update** in **Get Extensions**. Use **Refre
 
 ## Quick start
 
-In the 3D Viewport, press **N** and open the **Terrain** tab. Click **Generate Terrain** to create a mountain landscape at the 3D cursor.
+In the 3D Viewport, press **N** and open the **Terrain** tab. Click **Generate Terrain** to create a 40 × 40 m mountain landscape at the 3D cursor.
+
+To widen the landscape, increase **Shape → Size X** from 40 to 60 m. With **Extend Terrain** and **Keep Vertex Spacing** enabled, the terrain gains 10 m on each side and the existing hills stay in place. [How terrain extension works](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#extend-a-landscape)
 
 <table>
   <tr>
@@ -83,9 +85,11 @@ For sand dunes, choose **Add → Mesh → Dune Field**. In the **Terrain** sideb
 
 ## Terrain Layers
 
-Select a generated landscape in Object Mode and choose **Terrain → Terrain Layers → Example • 3 Layers** on an empty stack. Select **03 • Plateau** and click **Preview Mask**. Move **Center X** under **Layer Masks → Radial mask** to position the plateau, then click **End Mask Preview** to see it on the terrain.
+Select a generated landscape in Object Mode and choose **Terrain → Terrain Layers → Example • 3 Layers** on an empty stack. Select **03 • Plateau** and click **Preview Mask**. Move **Center X** under **Blending → Layer Masks → Radial mask** to position the plateau, then click **End Mask Preview** to see it on the terrain.
 
 Try moving the plateau above the rock detail to give its flat top a rougher surface. The layers stay on the object when you change the base preset. [Terrain Layers guide](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Terrain-Layers)
+
+For winding ridges, choose **Add Layer → Warped Noise**. Set **Blending → Blend** to **Replace** and try changing **SubNoise 2 • Y → Seed** from 0 to 1. Use **Modifiers → Terracing** to cut steps into the result. [Layer controls and examples](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#terrain-layers)
 
 ## Procedural terrain materials
 

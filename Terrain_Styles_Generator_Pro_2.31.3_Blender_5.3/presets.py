@@ -15,10 +15,14 @@ PRESETS = [('MOUNTAINS', 'Mountains', ''), ('HILLS', 'Hills', ''),
 PRESET_LABELS = {key: label for key, label, _ in PRESETS}
 STYLE_INDEX = {'REALISTIC': 0, 'DESERT': 1, 'SCIFI': 2}
 DEFAULT = {'REALISTIC': 'MOUNTAINS', 'DESERT': 'DUNES', 'SCIFI': 'PLATEAUS'}
+DEFAULT_SIZE = 40.
+DEFAULT_VERTICES = 240
+MOUNTAINS = {'Scale': .021, 'Height': 7., 'Detail': 5., 'Ridges': .65, 'Island': .19,
+             'Erosion Detail': .24, 'Terraces': 0., 'Style Intensity': .65}
 RECIPES = {
     dune_field.PRESET: ('DESERT', {**dune_field.DEFAULTS, 'Seed': 0., 'Scale': .12,
         'Island': 0., 'Smooth': 0., 'Erosion Detail': 0., 'Clamp Min': -1000., 'Clamp Max': 1000.}),
-    'MOUNTAINS': ('REALISTIC', {'Scale': .12, 'Height': 11., 'Detail': 5., 'Ridges': .65, 'Island': .12, 'Erosion Detail': .24, 'Terraces': 0., 'Style Intensity': .65}),
+    'MOUNTAINS': ('REALISTIC', MOUNTAINS),
     'HILLS': ('REALISTIC', {'Scale': .09, 'Height': 3.5, 'Detail': 3., 'Ridges': .12, 'Island': 0., 'Erosion Detail': .08, 'Terraces': 0., 'Style Intensity': .3}),
     'ISLANDS': ('REALISTIC', {'Scale': .11, 'Height': 6., 'Detail': 4., 'Ridges': .4, 'Island': 1., 'Erosion Detail': .18, 'Terraces': 0., 'Style Intensity': .55, 'Show Water': True, 'Water Level': .18}),
     'DUNES': ('DESERT', {'Scale': .075, 'Height': 3.8, 'Detail': 2., 'Ridges': .0, 'Island': 0., 'Erosion Detail': .02, 'Terraces': 0., 'Style Intensity': .04, 'Warp': .7, 'Dune Realism': 1., 'Dune Bend': 1.8, 'Dune Asymmetry': .64, 'Dune Sharpness': 1.1}),

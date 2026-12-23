@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "terrain_styles_53"
-version = "2.32.2"
+version = "2.32.6"
 name = "Terrain Styles Generator Pro"
 tagline = "Build layered terrain with editable paths and scatter masks"
 maintainer = "Terrain Styles contributors"

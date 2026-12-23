@@ -1,21 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Construct one self-contained Geometry Nodes graph per terrain object."""
 import bpy
-from . import wet_shoreline, dune_field, landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
+from . import presets, wet_shoreline, dune_field, landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
 
 GRASS_GROUP = landscape_masks.GRASS
 STONE_GROUP = 'GeoScatter_Shore_Stones'
 SOCKETS = [
- ('Size X','NodeSocketFloat',30.,1.,10000.), ('Size Y','NodeSocketFloat',30.,1.,10000.),
+ ('Size X','NodeSocketFloat',presets.DEFAULT_SIZE,1.,10000.), ('Size Y','NodeSocketFloat',presets.DEFAULT_SIZE,1.,10000.),
  ('UV Scale X','NodeSocketFloat',1.,.001,1000.), ('UV Scale Y','NodeSocketFloat',1.,.001,1000.),
- ('Vertices X','NodeSocketInt',180,2,dune_field.MAX_RESOLUTION), ('Vertices Y','NodeSocketInt',180,2,dune_field.MAX_RESOLUTION),
- ('Seed','NodeSocketFloat',1.,-10000.,10000.), ('Scale','NodeSocketFloat',.12,.001,5.),
- ('Height','NodeSocketFloat',8.,0.,1000.), ('Detail','NodeSocketFloat',5.,0.,15.),
+ ('Vertices X','NodeSocketInt',presets.DEFAULT_VERTICES,2,dune_field.MAX_RESOLUTION), ('Vertices Y','NodeSocketInt',presets.DEFAULT_VERTICES,2,dune_field.MAX_RESOLUTION),
+ ('Seed','NodeSocketFloat',1.,-10000.,10000.), ('Scale','NodeSocketFloat',presets.MOUNTAINS['Scale'],.001,5.),
+ ('Height','NodeSocketFloat',presets.MOUNTAINS['Height'],0.,1000.), ('Detail','NodeSocketFloat',5.,0.,15.),
  ('Roughness','NodeSocketFloat',.52,0.,1.), ('Lacunarity','NodeSocketFloat',2.,1.,5.),
  ('Warp','NodeSocketFloat',1.5,0.,20.),
  ('Wind Direction','NodeSocketFloat',0.,-6.2832,6.2832),
  ('Offset','NodeSocketFloat',0.,-1000.,1000.), ('Ridges','NodeSocketFloat',.65,0.,1.),
- ('Style Intensity','NodeSocketFloat',.65,0.,1.), ('Island','NodeSocketFloat',.12,0.,1.),
+ ('Style Intensity','NodeSocketFloat',.65,0.,1.), ('Island','NodeSocketFloat',presets.MOUNTAINS['Island'],0.,1.),
  ('Coast Irregularity','NodeSocketFloat',.35,0.,1.),
  ('Terraces','NodeSocketFloat',0.,0.,1.), ('Terrace Step','NodeSocketFloat',1.,.05,100.),
  ('Erosion Detail','NodeSocketFloat',.24,0.,2.), ('Smooth','NodeSocketFloat',.2,0.,1.),
@@ -155,7 +155,7 @@ def create_group() -> bpy.types.NodeTree:
     inp=node('NodeGroupInput','Controls',-2100,700); out=node('NodeGroupOutput','Output',2200,500)
     water_x=math('MULTIPLY',inp.outputs['Size X'],inp.outputs['Water Scale X'],x=1500,y=200)
     water_y=math('MULTIPLY',inp.outputs['Size Y'],inp.outputs['Water Scale Y'],x=1500,y=100)
-    grid=node('GeometryNodeMeshGrid','30 m terrain grid',-1850,1100)
+    grid=node('GeometryNodeMeshGrid','Terrain grid',-1850,1100)
     for k in ('Size X','Size Y','Vertices X','Vertices Y'): link(inp.outputs[k],grid.inputs[k])
     # Grid's UV output is a face-corner field. Save it explicitly, otherwise
     # image textures that rely on the active UV map render with flat colors.
@@ -359,7 +359,7 @@ def create_group() -> bpy.types.NodeTree:
     link(math('MULTIPLY',detail,damp,x=1000,y=1350),dv.inputs['Z'])
     # Frames make the principal stages easy to locate while editing the node tree.
     groups={
-      '01  Grid and coordinates': ('30 m terrain grid','Terrain coordinates','Seed offset','Seeded position'),
+      '01  Grid and coordinates': ('Terrain grid','Terrain coordinates','Seed offset','Seeded position'),
       '02  Style fields': ('fBm mountains','Stretch dune coordinates','Directional dunes','Angular crater cells'),
       '03  Terrain surface': ('Primary displacement','Slope weathering','Displaced normal','Final normal'),
       '04  Attributes and material': ('tsg_height','tsg_slope','Smooth normals','Style material'),

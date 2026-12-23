@@ -2,7 +2,7 @@
 """Viewport panel directly exposes modifier inputs."""
 import bpy
 from . import adaptive_topology as topo
-from . import presets, dune_field, wet_shoreline, terrain_layers
+from . import presets, dune_field, wet_shoreline, terrain_layers, extent
 from . import vegetation, mesh_detail, custom_materials, operators, nodes_builder, landscape_masks, layer_materials, road_tools, outcrop, paint_tools, paint_masks, asset_scatter
 
 
@@ -96,6 +96,10 @@ class TSG_PT_panel(bpy.types.Panel):
             head.label(text=title)
             if box is None:
                 continue
+            if title == 'Shape' and mod.node_group.get('tsg_version', 0) >= 22:
+                extent.draw(box, obj)
+                if obj.tsg_extent.extend:
+                    names = names[4:]
             for name in names:
                 ident=ids.get(name)
                 if ident: box.prop(getattr(mod.properties.inputs,ident),'value',text=name)

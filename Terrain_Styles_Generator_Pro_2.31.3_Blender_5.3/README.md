@@ -1,35 +1,84 @@
-# Terrain Styles Generator Pro 2.32.2
+# Terrain Styles Generator Pro 2.32.6
 
 Build procedural landscapes in Blender 5.3 with Geometry Nodes, layered materials, editable paths and scatter masks.
 
 ## Install and create a landscape
 
 1. In Blender, open **Edit → Preferences → Add-ons**. Choose **Install from Disk** from the menu and select the extension ZIP. Enable Terrain Styles Generator Pro.
-2. Place the 3D cursor where the terrain should appear. In the 3D Viewport press **N** and open **Terrain**. Click **Generate Terrain** or use **Add → Mesh → Terrain Styles**. New terrain starts with Mountains.
+2. Place the 3D cursor where the terrain should appear. In the 3D Viewport press **N** and open **Terrain**. Click **Generate Terrain** or use **Add → Mesh → Terrain Styles**. New terrain starts with **Mountains** on a 40 × 40 m grid with 240 × 240 vertices. The starting values are **Height** 7, **Scale** 0.021 and **Island** 0.19.
 3. Select the terrain and open **Styles & Presets**. Choose Mountains, Hills, Islands, Mesas, Alpine Scree, Ochre Badlands, Basalt Coast or Dune Field from the dropdown. The preset applies immediately to the selected terrain. To vary the result, adjust **Noise → Seed** or **Dune Field → Seed**.
 4. Use **Material Preview** or **Rendered** shading to inspect the surface. Start at a low resolution and increase **Vertices X/Y** for the final result. Narrow riverbanks and beaches need enough vertices to capture their shape.
 
 Save a copy before upgrading an older terrain. **Upgrade Terrain** rebuilds the node group and retains matching inputs. Changes to generation algorithms can change the shape.
 
+## Extend a landscape
+
+In **Terrain → Shape**, increase **Size X** or **Size Y** to reveal more of the same landscape on both sides of the center. For example, increasing Size X from 40 m to 60 m adds 10 m on each side. The water plane follows the new bounds.
+
+- **Extend Terrain** keeps the original pattern scale. The first resize sets the reference dimensions for Dune Field, Warp Size and Auto Height. Turn it off to clear the reference and fit the pattern to the current dimensions.
+- **Keep Vertex Spacing** adds or removes pairs of grid rows to preserve the sampling positions. Edit **Vertices X/Y** to set a new density. Turn this option off to keep the vertex count fixed while resizing.
+- Both options start enabled. Doubling both dimensions roughly quadruples the grid size. At 2,048 vertices per axis, spacing increases to fit the requested area.
+
+Use the **Shape** controls for automatic spacing. Smoothing, erosion and adaptive topology can change detail near the former edges as new neighbors appear. Image masks and heightmaps only contain the data in the source image.
+
 ## Terrain Layers
 
 Select a generated terrain in Object Mode and open **N → Terrain → Terrain Layers**. Terrain from 2.31.8 works directly. Start with **Example • 3 Layers** on an empty stack to add ridges, rocky slopes and a plateau. The layers live on the selected object. Changing the base preset keeps the stack.
 
-1. Select the plateau and click **Preview Mask**. In **Layer Masks → Radial mask**, move **Center X** and **Center Y** in terrain-local coordinates. Adjust **Radius** and soften the boundary with **Fade**. White shows full weight, gray partial weight and black zero. Click **End Mask Preview** to return to the surface material.
-2. Use **Add Layer** to insert Noise, Ridges, Dunes, Plateau or Heightmap after the selected row. The eye toggles a layer. **Solo** isolates it over the original terrain. Duplicate a layer to reuse its settings and masks.
+1. Select the plateau and click **Preview Mask**. In **Blending → Layer Masks → Radial mask**, move **Center X** and **Center Y** in terrain-local coordinates. Adjust **Radius** and soften the boundary with **Fade**. White shows full weight, gray partial weight and black zero. Click **End Mask Preview** to return to the surface material.
+2. Use **Add Layer** to insert Warped Noise, Noise, Ridges, Dunes, Plateau, Heightmap, Magic, Voronoi or Wave after the selected row. The eye toggles a layer. **Solo** isolates it over the original terrain. Duplicate a layer to reuse its settings and masks.
 3. Use the arrows to change the order. The stack runs from top to bottom after the base heightmap and before thermal erosion, water and shoreline shading. Move a plateau below the rocky detail to level the surface after adding rocks.
 
-**Blend** determines how a layer changes the current elevation. **Add** and **Subtract** apply relative offsets. **Replace** sets a target elevation. **Maximum** only raises terrain and **Minimum** only lowers it. To carve a lake basin, add a **Plateau**, select **Minimum**, lower **Level** below the water level and adjust the radial mask. **Opacity** controls the strength of the change.
+**Blending → Blend** determines how a layer changes the current elevation. **Add** and **Subtract** apply relative offsets. **Replace** sets a target elevation. **Maximum** only raises terrain and **Minimum** only lowers it. To carve a lake basin, add a **Plateau**, select **Minimum**, lower **Level** below the water level and adjust the radial mask. **Opacity** controls the strength of the change.
 
 **Layer Masks** combines height and slope ranges, a radius, noise, an image and a **Paint channel** from **Paint & Scatter**. Height and slope use the terrain entering that layer. Enabled masks multiply together. **Invert mask** flips the combined weight before opacity is applied. For example, two half-strength masks give 25% weight at full opacity. A missing image or paint guide prevents the layer from changing the terrain.
 
 For heightmaps and image masks, use **Non-Color** data. The layer reads the red channel. Changing color space affects every use of that image. To use the result in Geometry Nodes, look for a point attribute starting with `tsg_relief_` for each active layer.
 
+### Warped Noise
+
+Choose **Terrain Layers → Add Layer → Warped Noise**. The first layer starts with two 2D fBM textures that drive the X and Y coordinates of a third texture. **Layer → Source** sets the main texture. Each **SubNoise** panel has its own source, seed, detail and transform. Opening or closing a panel has no effect on the terrain.
+
+- Start with **Blending → Blend → Replace** to isolate the new elevation from the base preset. Switch to **Add** to build on the incoming terrain.
+- Try **SubNoise 2 • Y → Seed** at 1 instead of 0 to separate the two coordinate patterns. The height range can change substantially. Reduce **Height Multiplier** if the relief gets too strong.
+- Increase **Warp Size** for broader forms. A value of 10 uses a domain ten times the shorter terrain side. **Main Scale** changes how densely the main texture samples the warped coordinates. **Transform** moves, rotates or stretches the whole pattern. The transforms inside each SubNoise panel affect just that axis.
+- Toggle **Domain Warping** on any Noise, Magic, Voronoi or Wave layer. The layer masks stay in terrain space. Turning off warping returns to direct sampling and leaves the SubNoise settings in place.
+
+**Height Mode** is independent of warping. In **Scaled**, the layer height is (texture value − 0.5) × Height Multiplier × Global Height + Midlevel. Midlevel is an offset in meters. **Auto Height** uses 20% of the shorter terrain side. Switch it off to enter **Global Height** manually. Both settings apply to all Scaled layers on this terrain. Existing scenes use **Classic** and keep their original height settings.
+
+### Blending and modifiers
+
+**Blending** includes Smooth Maximum and Smooth Minimum for rounding the join between two surfaces. **Multiply** uses the layer as a multiplier of incoming height and **Difference** takes the absolute difference. **Mix Factor** multiplies the mask and opacity, including for mask previews and Geo-Scatter.
+
+The **Modifiers** tab processes the selected layer in this order.
+
+1. **Remap Values** maps an input height interval to an output interval and clamps the ends.
+2. **Curve** applies a signed power curve. Power 1 keeps the original height. Reference Height sets the magnitude that stays fixed.
+3. **Terracing** rounds heights into steps. Softness controls the transition between steps.
+4. **Blur** smooths the layer over neighboring grid vertices.
+5. **Flatten Area** sets a target layer height inside a circle with a soft edge. Use Replace for a level surface or Add to flatten only the added detail.
+6. **Inflate / Deflate** moves the blended surface along its normals using the same mask. Use small distances to avoid folds on steep slopes.
+
+### Procedural textures
+
+Choose a texture from **Add Layer** or change **Source** on a selected layer to keep its masks and blending settings.
+
+| Source | Try it for | Controls |
+| --- | --- | --- |
+| Noise | Hills, ridges and eroded slopes | Start with **2D → fBM** and **Normalize** for rolling hills. Try **Ridged Multifractal** for sharper peaks. **Lacunarity** controls the frequency ratio between successive levels of detail. |
+| Magic | Twisted rock patterns | Adjust **Depth** and **Distortion** to vary the folds. Start with low opacity. |
+| Voronoi | Stone cells and cracks | Use **Distance to Edge** with a positive height to leave channels along the cell boundaries. Lower **Randomness** for more regular cells. |
+| Wave | Ripples and concentric terraces | Choose **Bands** or **Rings** and a **Sine**, **Saw** or **Triangle** profile. Raise **Distortion** to reveal the detail controls. |
+
+In **Classic** height mode, **Midlevel** is the texture value that gives zero displacement before **Bias**. With **Midlevel** at 0.5 and **Height Multiplier** at 2 m, values from 0 to 1 produce offsets from −2 m to +2 m. Some fractals can go outside this range. Increase **Scale** for finer patterns. Change **Seed** to vary the pattern and use **Transform** to move or rotate it.
+
+With direct sampling in Noise and Voronoi, **1D** samples along the rotated X axis, **2D** samples the flat footprint and **3D** includes incoming terrain height. **4D** uses the seed as the W coordinate. Existing Noise layers retain their original 4D fBM settings.
+
 ### Use a terrain layer in Geo-Scatter
 
 1. Select the layer and click **Create Geo-Scatter Mask** below **Preview Mask**, or click the vertex group icon on its row. Preview can stay on or off.
 2. On the same terrain in Geo-Scatter, select the displayed name as a density mask. For example, **Plateau 3** creates `GeoScatter_Layer_Plateau_3`. White gives full density, gray reduces it and black excludes it.
-3. Edit the layer's masks or **Opacity** to change the weights live. Hiding the layer or isolating another layer with **Solo** sets its weights to zero. A layer with no masks has uniform weight equal to its opacity.
+3. Edit the layer's masks or **Opacity** to change the weights live. Hiding the layer or isolating another layer with **Solo** sets its weights to zero. A layer with no masks has uniform weight equal to Opacity × Mix Factor.
 
 The name stays fixed when you reorder or rename a layer. Clicking the mask again selects the existing group. A duplicate layer can have its own mask. Click **X** next to the mask to remove the link, or remove the layer to remove its mask.
 
