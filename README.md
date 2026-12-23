@@ -28,14 +28,15 @@
 Blend rock, soil and sand by height and slope. As you adjust the terrain, the wet shoreline follows the water level and the vegetation masks update for use with Geo-Scatter.
 
 <!-- release-highlights:start -->
-## What’s new in 2.32.2
+## What’s new in 2.32.6
 
-- In **Terrain Layers**, click the vertex group icon on any layer or choose **Create Geo-Scatter Mask** below **Preview Mask**. Select the displayed group in Geo-Scatter to control density.
-- The mask follows **Preview Mask** as you edit the layer, including opacity and inversion. Hiding the layer or using **Solo** on another layer sets its density to zero.
-- Each layer can have its own mask, even when two layers share a name. Click **X** to remove a mask and keep the layer.
-- **Convert Terrain to Mesh** now preserves layer masks as vertex weights on the mesh copy.
+- In **Shape**, increase **Size X** or **Size Y** to extend the landscape on both sides. **Extend Terrain** keeps the pattern in place and **Keep Vertex Spacing** adds grid rows automatically.
+- **Generate Terrain** starts with **Mountains** on a 40 × 40 m grid with 240 × 240 vertices. The new defaults are **Height** 7, **Scale** 0.021 and **Island** 0.19.
+- In **Terrain Layers**, try **Warped Noise** for winding ridges. Adjust the X and Y patterns independently or turn on **Domain Warping** for Noise, Magic, Voronoi and Wave.
+- Use **Magic** for folded rock, **Voronoi** for cracks and **Wave** for ripples. The expanded **Noise** controls let you choose dimensions and fractal types.
+- Use the **Blending** and **Modifiers** tabs to soften joins, shape height curves, add terraces, blur detail, flatten a clearing or inflate and deflate the surface.
 
-[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.32.2)
+[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.32.6)
 <!-- release-highlights:end -->
 
 ## Install and update in Blender
@@ -127,6 +128,6 @@ Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Widt
 
 ## Project
 
-- Current version: 2.32.2
+- Current version: 2.32.6
 - Developed by **Ivan Sanek** for Blender 5.3 using Python and Geometry Nodes
 - [GPL-3.0-or-later](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/LICENSE.txt) · [Build and release guide](docs/RELEASING.md)

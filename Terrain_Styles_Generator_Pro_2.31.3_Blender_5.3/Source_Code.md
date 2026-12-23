@@ -3,7 +3,7 @@
 ```toml
 schema_version = "1.0.0"
 id = "terrain_styles_53"
-version = "2.32.2"
+version = "2.32.6"
 name = "Terrain Styles Generator Pro"
 tagline = "Build layered terrain with editable paths and scatter masks"
 maintainer = "Terrain Styles contributors"
@@ -26,13 +26,13 @@ from bpy.app.handlers import persistent
 from bpy.props import PointerProperty
 from . import operators, ui, layer_materials, road_tools, paint_tools, asset_scatter, heightmaps
 
-from . import custom_materials, vegetation, material_presets, mesh_presets, terrain_layers
+from . import custom_materials, vegetation, material_presets, mesh_presets, terrain_layers, extent
 
 CLASSES = ((custom_materials.TSG_Custom_MaterialLayer, custom_materials.TSG_PG_zone_stack,
             layer_materials.TSG_PG_landscape,
             custom_materials.TSG_OT_custom_layer, custom_materials.TSG_UL_custom_material_layers) + mesh_presets.CLASSES + operators.CLASSES + road_tools.CLASSES +
            paint_tools.CLASSES + asset_scatter.CLASSES + heightmaps.CLASSES + vegetation.CLASSES +
-           terrain_layers.CLASSES + ui.CLASSES + material_presets.CLASSES)
+           terrain_layers.CLASSES + (extent.TSG_PG_extent,) + ui.CLASSES + material_presets.CLASSES)
 _syncing = False
 
 @persistent
@@ -52,6 +52,7 @@ def register() -> None:
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     material_presets.register_properties()
+    bpy.types.Object.tsg_extent = PointerProperty(type=extent.TSG_PG_extent)
     bpy.types.Object.tsg_relief = PointerProperty(type=terrain_layers.TSG_PG_relief_stack)
     bpy.types.Object.tsg_mesh_style = PointerProperty(type=mesh_presets.MeshStyle)
     bpy.types.Object.tsg_heightmap = PointerProperty(type=heightmaps.TSG_PG_heightmap)
@@ -63,6 +64,7 @@ def register() -> None:
 
 def unregister() -> None:
     material_presets.unregister_properties()
+    del bpy.types.Object.tsg_extent
     del bpy.types.Object.tsg_relief
     del bpy.types.Object.tsg_mesh_style
     vegetation._views.clear()
@@ -2155,6 +2157,293 @@ def select_shape(tree, inputs, original):
     put(switch, 'False', original)
     put(switch, 'True', shape)
     return switch.outputs[0]
+```
+
+## extent.py
+
+```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Extend the sampled region around a fixed origin without changing the noise domain."""
+from math import ceil
+import bpy
+from bpy.props import BoolProperty, FloatProperty, IntProperty
+from . import dune_field, presets
+
+REFERENCE = 'Pattern Size '
+PITCH = 'Grid Pitch '
+ANCHOR = 'TSG Pattern Span '
+
+
+def attach(tree):
+    """Separate pattern coordinates, grid spacing and the actual water/mesh bounds.
+
+    This also works on previously saved generators without rebuilding their
+    layer stacks. All four extra inputs default to zero (original behavior).
+    """
+    grid = next(n for n in tree.nodes if n.bl_idname == 'GeometryNodeMeshGrid'
+                and n.inputs['Vertices X'].is_linked and n.inputs['Vertices Y'].is_linked)
+    control = grid.inputs['Size X'].links[0].from_node
+    if control.type != 'GROUP_INPUT':
+        raise ValueError('The terrain grid has custom size links.')
+    for axis in 'XY':
+        for prefix in (REFERENCE, PITCH):
+            socket = tree.interface.new_socket(name=prefix + axis, in_out='INPUT', socket_type='NodeSocketFloat')
+            socket.hide_in_modifier = True
+            socket.default_value = 0.
+    g = control.outputs
+    link = tree.links.new
+    frame = tree.nodes.new('NodeFrame')
+    frame.label = 'Shape • fixed pattern and centered grid'
+    frame.location = (-4600, 3400)
+    rows = {}
+
+    def node(kind, label, col):
+        n = tree.nodes.new(kind)
+        n.label, n.parent = label, frame
+        n.location = (230 * col, -260 * rows.get(col, 0))
+        rows[col] = rows.get(col, 0) + 1
+        return n
+
+    def op(kind, a, b, label, col):
+        n = node('ShaderNodeMath', label, col)
+        n.operation = kind
+        link(a, n.inputs[0])
+        if isinstance(b, float):
+            n.inputs[1].default_value = b
+        else:
+            link(b, n.inputs[1])
+        return n.outputs[0]
+
+    limit = node('ShaderNodeCombineXYZ', 'Half extent', 2)
+    spacing = node('ShaderNodeCombineXYZ', 'Vertex spacing', 4)
+    uv = node('ShaderNodeCombineXYZ', 'Anchored UV', 5)
+    position = node('GeometryNodeInputPosition', 'Local coordinates', 0)
+    axes = node('ShaderNodeSeparateXYZ', 'Map coordinates', 1)
+    link(position.outputs[0], axes.inputs[0])
+    for axis in 'XY':
+        size = g['Size ' + axis]
+        consumers = [(edge.to_node, edge.to_socket) for edge in size.links]
+        fixed = node('GeometryNodeSwitch', 'Pattern span ' + axis, 1)
+        fixed.name = ANCHOR + axis
+        fixed.input_type = 'FLOAT'
+        link(g[REFERENCE + axis], fixed.inputs['Switch'])
+        link(size, fixed.inputs['False'])
+        link(g[REFERENCE + axis], fixed.inputs['True'])
+        ref = fixed.outputs[0]
+        # Build a unit grid with exactly representable centered indices.
+        # Multiplying by the original pitch once avoids a second rounding
+        # through (pitch * new_intervals) / new_intervals on every resize.
+        intervals = op('SUBTRACT', g['Vertices ' + axis], 1., 'Intervals ' + axis, 0)
+        step = g[PITCH + axis]
+        fit = op('DIVIDE', size, intervals, 'Fit grid ' + axis, 1)
+        # Native modifier edits can bypass the Shape controls. A stale
+        # spacing must never leave coincident rows or a gap at the edge.
+        cells = op('DIVIDE', size, step, 'Requested cells ' + axis, 1)
+        diff = op('SUBTRACT', intervals, cells, 'Partial cells ' + axis, 2)
+        within = op('LESS_THAN', diff, 2., 'At most one ring ' + axis, 3)
+        within = op('MULTIPLY', within, op('GREATER_THAN', step, 0., 'Pitch set ' + axis, 2),
+                    'Spacing enabled ' + axis, 4)
+        covers = op('GREATER_THAN', diff, -.0002, 'Covers bounds ' + axis, 3)
+        valid = op('MULTIPLY', within, covers, 'Use stored pitch ' + axis, 4)
+        pitch = node('GeometryNodeSwitch', 'Spacing ' + axis, 5)
+        pitch.input_type = 'FLOAT'
+        link(valid, pitch.inputs['Switch'])
+        link(fit, pitch.inputs['False'])
+        link(step, pitch.inputs['True'])
+        link(pitch.outputs[0], spacing.inputs[axis])
+        padded = op('MULTIPLY', intervals, pitch.outputs[0], 'Complete grid ' + axis, 6)
+        for target, port in consumers:
+            # Water uses the real extent. Grid calculations use the full cell
+            # pitch, even when only part of the outermost cell is visible.
+            parent = target.parent.label if target.parent else ''
+            if target == grid:
+                link(intervals, port)
+            elif target.label == axis + ' cell length' or parent.startswith(
+                    ('Adaptive Terrain Topology', 'Slope Rounding')):
+                link(padded, port)
+            elif (target.get('tsg_relief_uid') or target.label in (axis + ' span', 'Normalize ' + axis)
+                  or (target.type == 'MATH' and target.operation == 'MULTIPLY'
+                      and port == target.inputs[0] and not target.inputs[1].is_linked
+                      and target.inputs[1].default_value == .5)
+                  or (target.type == 'MATH' and target.operation == 'DIVIDE'
+                      and any(e.to_node.label == 'Normalize terrain dimensions' for e in target.outputs[0].links))):
+                link(ref, port)
+        # Only crop partial cells. At a complete row, Blender's native grid
+        # can exceed size / 2 by one float rounding step (e.g. 40 m / 39).
+        # Clamping that row would change its noise sample after a round trip.
+        partial = op('GREATER_THAN', diff, .0002, 'Partial outer row ' + axis, 3)
+        bounds = node('GeometryNodeSwitch', 'Visible span ' + axis, 6)
+        bounds.input_type = 'FLOAT'
+        link(op('MULTIPLY', valid, partial, 'Crop needed ' + axis, 5), bounds.inputs['Switch'])
+        link(padded, bounds.inputs['False'])
+        link(size, bounds.inputs['True'])
+        link(op('MULTIPLY', bounds.outputs[0], .5, 'Half width ' + axis, 7), limit.inputs[axis])
+        coord = op('DIVIDE', axes.outputs[axis], ref, 'Texture span ' + axis, 3)
+        link(op('ADD', coord, .5, 'Texture origin ' + axis, 4), uv.inputs[axis])
+
+    # The extra ring is cropped before evaluating the displacement field.
+    # This keeps the requested dimensions exact without sliding interior rows.
+    lower = node('ShaderNodeVectorMath', 'Negative bounds', 3)
+    lower.operation = 'SCALE'
+    link(limit.outputs[0], lower.inputs[0])
+    lower.inputs['Scale'].default_value = -1.
+    lattice = node('ShaderNodeVectorMath', 'Centered lattice', 6)
+    lattice.operation = 'MULTIPLY'
+    link(position.outputs[0], lattice.inputs[0])
+    link(spacing.outputs[0], lattice.inputs[1])
+    clipped = lattice.outputs[0]
+    for i, (operation, bounds) in enumerate((('MAXIMUM', lower), ('MINIMUM', limit))):
+        clamp = node('ShaderNodeVectorMath', 'Crop outer row', 7 + i)
+        clamp.operation = operation
+        link(clipped, clamp.inputs[0])
+        link(bounds.outputs[0], clamp.inputs[1])
+        clipped = clamp.outputs[0]
+    mesh_targets = [edge.to_socket for edge in grid.outputs['Mesh'].links]
+    crop = node('GeometryNodeSetPosition', 'Exact terrain bounds', 9)
+    link(grid.outputs['Mesh'], crop.inputs['Geometry'])
+    link(clipped, crop.inputs['Position'])
+    for port in mesh_targets:
+        link(crop.outputs[0], port)
+    for edge in list(grid.outputs['UV Map'].links):
+        if edge.to_node.label == 'Terrain UV rotation':
+            link(uv.outputs[0], edge.to_socket)
+
+
+def _inputs(mod):
+    from .nodes_builder import input_ids
+    return {k: getattr(mod.properties.inputs, ident) for k, ident in input_ids(mod.node_group).items()
+            if k.startswith(('Size ', 'Vertices ', REFERENCE, PITCH))}
+
+
+def _prepare(mod):
+    if mod.node_group.nodes.get(ANCHOR + 'X'):
+        return
+    # A linked duplicate can have a different size. Only install the extra
+    # sockets on a private copy and never rebuild an existing generator.
+    copy = mod.node_group.copy()
+    try:
+        attach(copy)
+    except Exception:
+        bpy.data.node_groups.remove(copy)
+        raise
+    mod.node_group = copy
+
+
+def span(mod):
+    inputs = _inputs(mod)
+    return min((inputs[REFERENCE + a].value if REFERENCE + a in inputs else 0.)
+               or inputs['Size ' + a].value for a in 'XY')
+
+
+def _grid(size, spacing, parity):
+    # Add/remove complete pairs of rows. An even grid stays even so its
+    # half-cell offset from the origin stays unchanged.
+    intervals = size / spacing
+    count = max(2 + parity, parity + 2 * ceil((intervals + 1 - parity) / 2 - .00005))
+    if count > dune_field.MAX_RESOLUTION:
+        return dune_field.MAX_RESOLUTION, 0., True
+    return count, spacing, False
+
+
+def _modifier(settings):
+    from .operators import modifier
+    return modifier(settings.id_data)
+
+
+def _get(settings, name, fallback):
+    mod = _modifier(settings)
+    if not mod:
+        return fallback
+    return _inputs(mod)[name].value
+
+
+def _resize(settings, axis, size):
+    mod = _modifier(settings)
+    if not mod:
+        return
+    inputs = _inputs(mod)
+    if size == inputs['Size ' + axis].value:
+        return
+    if settings.extend:
+        _prepare(mod)
+        inputs = _inputs(mod)
+        for a in 'XY':
+            if not inputs[REFERENCE + a].value:
+                inputs[REFERENCE + a].value = inputs['Size ' + a].value
+        if settings.auto_vertices:
+            vertices = inputs['Vertices ' + axis]
+            if 'pitch_' + axis not in settings:
+                settings['pitch_' + axis] = inputs['Size ' + axis].value / (vertices.value - 1)
+                settings['parity_' + axis] = vertices.value % 2
+            count, pitch, limited = _grid(size, settings['pitch_' + axis], settings['parity_' + axis])
+            vertices.value = count
+            inputs[PITCH + axis].value = pitch
+            settings['limited_' + axis] = limited
+    inputs['Size ' + axis].value = size
+    settings.id_data.update_tag()
+
+
+def _reset_pitch(settings, inputs, axis):
+    if PITCH + axis in inputs:
+        inputs[PITCH + axis].value = 0.
+    for prefix in ('pitch_', 'parity_', 'limited_'):
+        if prefix + axis in settings:
+            del settings[prefix + axis]
+
+
+def _vertices(settings, axis, value):
+    mod = _modifier(settings)
+    if mod:
+        inputs = _inputs(mod)
+        _reset_pitch(settings, inputs, axis)
+        inputs['Vertices ' + axis].value = value
+        settings.id_data.update_tag()
+
+
+def _reset(settings, context):
+    mod = _modifier(settings)
+    if mod:
+        inputs = _inputs(mod)
+        for axis in 'XY':
+            _reset_pitch(settings, inputs, axis)
+            if not settings.extend and REFERENCE + axis in inputs:
+                inputs[REFERENCE + axis].value = 0.
+        settings.id_data.update_tag()
+
+
+def _size(axis):
+    name = 'Size ' + axis
+    return FloatProperty(name=name, default=presets.DEFAULT_SIZE, min=1., max=10000., precision=3, options=set(),
+                         get=lambda s: _get(s, name, presets.DEFAULT_SIZE), set=lambda s, v: _resize(s, axis, v))
+
+
+def _count(axis):
+    name = 'Vertices ' + axis
+    return IntProperty(name=name, default=presets.DEFAULT_VERTICES, min=2, max=dune_field.MAX_RESOLUTION, options=set(),
+                       get=lambda s: _get(s, name, presets.DEFAULT_VERTICES), set=lambda s, v: _vertices(s, axis, v))
+
+
+class TSG_PG_extent(bpy.types.PropertyGroup):
+    extend: BoolProperty(name='Extend Terrain', default=True, options=set(), update=_reset,
+                         description='Keep the pattern at its current scale when resizing around the center')
+    auto_vertices: BoolProperty(name='Keep Vertex Spacing', default=True, options=set(), update=_reset,
+                                description='Add or remove grid rows as the terrain changes size')
+    size_x: _size('X')
+    size_y: _size('Y')
+    vertices_x: _count('X')
+    vertices_y: _count('Y')
+
+
+def draw(box, obj):
+    settings = obj.tsg_extent
+    box.prop(settings, 'extend')
+    if not settings.extend:
+        return
+    box.prop(settings, 'auto_vertices')
+    for key in ('size_x', 'size_y', 'vertices_x', 'vertices_y'):
+        box.prop(settings, key)
+    if any(settings.get('limited_' + axis) for axis in 'XY'):
+        box.label(text='Grid limit reached. Spacing increased.', icon='INFO')
 ```
 
 ## heightmaps.py
@@ -5084,21 +5373,21 @@ CLASSES=(MeshStyle,ApplyMesh,MeshPanel)
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Construct one self-contained Geometry Nodes graph per terrain object."""
 import bpy
-from . import wet_shoreline, dune_field, landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
+from . import presets, wet_shoreline, dune_field, landscape_masks, outcrop, terrain_processes, paint_masks, adaptive_topology, vegetation_edges
 
 GRASS_GROUP = landscape_masks.GRASS
 STONE_GROUP = 'GeoScatter_Shore_Stones'
 SOCKETS = [
- ('Size X','NodeSocketFloat',30.,1.,10000.), ('Size Y','NodeSocketFloat',30.,1.,10000.),
+ ('Size X','NodeSocketFloat',presets.DEFAULT_SIZE,1.,10000.), ('Size Y','NodeSocketFloat',presets.DEFAULT_SIZE,1.,10000.),
  ('UV Scale X','NodeSocketFloat',1.,.001,1000.), ('UV Scale Y','NodeSocketFloat',1.,.001,1000.),
- ('Vertices X','NodeSocketInt',180,2,dune_field.MAX_RESOLUTION), ('Vertices Y','NodeSocketInt',180,2,dune_field.MAX_RESOLUTION),
- ('Seed','NodeSocketFloat',1.,-10000.,10000.), ('Scale','NodeSocketFloat',.12,.001,5.),
- ('Height','NodeSocketFloat',8.,0.,1000.), ('Detail','NodeSocketFloat',5.,0.,15.),
+ ('Vertices X','NodeSocketInt',presets.DEFAULT_VERTICES,2,dune_field.MAX_RESOLUTION), ('Vertices Y','NodeSocketInt',presets.DEFAULT_VERTICES,2,dune_field.MAX_RESOLUTION),
+ ('Seed','NodeSocketFloat',1.,-10000.,10000.), ('Scale','NodeSocketFloat',presets.MOUNTAINS['Scale'],.001,5.),
+ ('Height','NodeSocketFloat',presets.MOUNTAINS['Height'],0.,1000.), ('Detail','NodeSocketFloat',5.,0.,15.),
  ('Roughness','NodeSocketFloat',.52,0.,1.), ('Lacunarity','NodeSocketFloat',2.,1.,5.),
  ('Warp','NodeSocketFloat',1.5,0.,20.),
  ('Wind Direction','NodeSocketFloat',0.,-6.2832,6.2832),
  ('Offset','NodeSocketFloat',0.,-1000.,1000.), ('Ridges','NodeSocketFloat',.65,0.,1.),
- ('Style Intensity','NodeSocketFloat',.65,0.,1.), ('Island','NodeSocketFloat',.12,0.,1.),
+ ('Style Intensity','NodeSocketFloat',.65,0.,1.), ('Island','NodeSocketFloat',presets.MOUNTAINS['Island'],0.,1.),
  ('Coast Irregularity','NodeSocketFloat',.35,0.,1.),
  ('Terraces','NodeSocketFloat',0.,0.,1.), ('Terrace Step','NodeSocketFloat',1.,.05,100.),
  ('Erosion Detail','NodeSocketFloat',.24,0.,2.), ('Smooth','NodeSocketFloat',.2,0.,1.),
@@ -5238,7 +5527,7 @@ def create_group() -> bpy.types.NodeTree:
     inp=node('NodeGroupInput','Controls',-2100,700); out=node('NodeGroupOutput','Output',2200,500)
     water_x=math('MULTIPLY',inp.outputs['Size X'],inp.outputs['Water Scale X'],x=1500,y=200)
     water_y=math('MULTIPLY',inp.outputs['Size Y'],inp.outputs['Water Scale Y'],x=1500,y=100)
-    grid=node('GeometryNodeMeshGrid','30 m terrain grid',-1850,1100)
+    grid=node('GeometryNodeMeshGrid','Terrain grid',-1850,1100)
     for k in ('Size X','Size Y','Vertices X','Vertices Y'): link(inp.outputs[k],grid.inputs[k])
     # Grid's UV output is a face-corner field. Save it explicitly, otherwise
     # image textures that rely on the active UV map render with flat colors.
@@ -5442,7 +5731,7 @@ def create_group() -> bpy.types.NodeTree:
     link(math('MULTIPLY',detail,damp,x=1000,y=1350),dv.inputs['Z'])
     # Frames make the principal stages easy to locate while editing the node tree.
     groups={
-      '01  Grid and coordinates': ('30 m terrain grid','Terrain coordinates','Seed offset','Seeded position'),
+      '01  Grid and coordinates': ('Terrain grid','Terrain coordinates','Seed offset','Seeded position'),
       '02  Style fields': ('fBm mountains','Stretch dune coordinates','Directional dunes','Angular crater cells'),
       '03  Terrain surface': ('Primary displacement','Slope weathering','Displaced normal','Final normal'),
       '04  Attributes and material': ('tsg_height','tsg_slope','Smooth normals','Style material'),
@@ -5562,7 +5851,8 @@ def apply_recipe(obj, preset: str, reset_common: bool = True, *, keep_surface: b
         if dune_field.ENABLED not in available:
             raise ValueError('Use Upgrade Terrain before choosing Dune Field')
         # Match the original 10 m relief on a 200 m field without resizing existing terrain.
-        span = min(socket(mod, 'Size ' + axis).value for axis in 'XY')
+        from . import extent
+        span = extent.span(mod)
         values = {**values, 'Height': span * .05}
     if preset in materials.LANDFORM_SURFACES and 'Thermal Steps' not in available:
         raise ValueError('Upgrade this terrain for heightmaps and erosion first')
@@ -6722,10 +7012,14 @@ PRESETS = [('MOUNTAINS', 'Mountains', ''), ('HILLS', 'Hills', ''),
 PRESET_LABELS = {key: label for key, label, _ in PRESETS}
 STYLE_INDEX = {'REALISTIC': 0, 'DESERT': 1, 'SCIFI': 2}
 DEFAULT = {'REALISTIC': 'MOUNTAINS', 'DESERT': 'DUNES', 'SCIFI': 'PLATEAUS'}
+DEFAULT_SIZE = 40.
+DEFAULT_VERTICES = 240
+MOUNTAINS = {'Scale': .021, 'Height': 7., 'Detail': 5., 'Ridges': .65, 'Island': .19,
+             'Erosion Detail': .24, 'Terraces': 0., 'Style Intensity': .65}
 RECIPES = {
     dune_field.PRESET: ('DESERT', {**dune_field.DEFAULTS, 'Seed': 0., 'Scale': .12,
         'Island': 0., 'Smooth': 0., 'Erosion Detail': 0., 'Clamp Min': -1000., 'Clamp Max': 1000.}),
-    'MOUNTAINS': ('REALISTIC', {'Scale': .12, 'Height': 11., 'Detail': 5., 'Ridges': .65, 'Island': .12, 'Erosion Detail': .24, 'Terraces': 0., 'Style Intensity': .65}),
+    'MOUNTAINS': ('REALISTIC', MOUNTAINS),
     'HILLS': ('REALISTIC', {'Scale': .09, 'Height': 3.5, 'Detail': 3., 'Ridges': .12, 'Island': 0., 'Erosion Detail': .08, 'Terraces': 0., 'Style Intensity': .3}),
     'ISLANDS': ('REALISTIC', {'Scale': .11, 'Height': 6., 'Detail': 4., 'Ridges': .4, 'Island': 1., 'Erosion Detail': .18, 'Terraces': 0., 'Style Intensity': .55, 'Show Water': True, 'Water Level': .18}),
     'DUNES': ('DESERT', {'Scale': .075, 'Height': 3.8, 'Detail': 2., 'Ridges': .0, 'Island': 0., 'Erosion Detail': .02, 'Terraces': 0., 'Style Intensity': .04, 'Warp': .7, 'Dune Realism': 1., 'Dune Bend': 1.8, 'Dune Asymmetry': .64, 'Dune Sharpness': 1.1}),
@@ -6767,14 +7061,18 @@ from math import pi
 import bpy
 from . import paint_masks
 
-SCHEMA = 1
+SCHEMA = 3
 MASK_PREFIX = "tsg_relief_"
+# Append new entries to preserve Blender enum values in saved scenes.
 SOURCES = (
     ('NOISE', 'Noise', 'Add variation above and below zero'),
     ('RIDGES', 'Ridges', 'Raise a network of mountain ridges'),
     ('WAVES', 'Dunes', 'Create rolling bands with adjustable direction'),
     ('FLAT', 'Plateau', 'Use a constant elevation or offset'),
     ('IMAGE', 'Heightmap', 'Read elevation from the red channel of an image'),
+    ('MAGIC', 'Magic', 'Create interwoven, turbulent rock patterns'),
+    ('VORONOI', 'Voronoi', 'Build cellular rock formations or carve cracks along cell edges'),
+    ('WAVE', 'Wave', 'Shape directional bands or concentric rings'),
 )
 BLENDS = (
     ('ADD', 'Add', 'Add to the current height'),
@@ -6782,6 +7080,10 @@ BLENDS = (
     ('REPLACE', 'Replace', 'Replace the elevation within the mask'),
     ('MAX', 'Maximum', 'Only raise the surface'),
     ('MIN', 'Minimum', 'Only lower the surface'),
+    ('SMOOTH_MAX', 'Smooth Maximum', 'Raise the surface with a rounded intersection'),
+    ('SMOOTH_MIN', 'Smooth Minimum', 'Lower the surface with a rounded intersection'),
+    ('MULTIPLY', 'Multiply', 'Multiply incoming height by the layer value'),
+    ('DIFFERENCE', 'Difference', 'Use the absolute difference between the two heights'),
 )
 PAINT = [('NONE', 'Off', 'Ignore painted masks')] + [
     (key, key, label) for key, label in paint_masks.CHANNELS]
@@ -6799,18 +7101,65 @@ INPUTS = {
     'edge': 'Float', 'use_noise': 'Bool', 'noise_scale': 'Float', 'noise_seed': 'Float',
     'threshold': 'Float', 'noise_fade': 'Float', 'use_image': 'Bool', 'mask_image': 'Image',
     'paint': 'Int', 'invert': 'Bool',
+    'lacunarity': 'Float', 'distortion': 'Float', 'fractal_offset': 'Float', 'gain': 'Float',
+    'randomness': 'Float', 'smoothness': 'Float', 'exponent': 'Float',
+    'magic_distortion': 'Float', 'detail_scale': 'Float', 'phase': 'Float',
+    'scale_x': 'Float', 'scale_y': 'Float', 'warp_size': 'Float', 'main_scale': 'Float',
+    'height_multiplier': 'Float', 'height_offset': 'Float', 'mix_factor': 'Float', 'rounding': 'Float',
+    'remap': 'Bool', 'from_min': 'Float', 'from_max': 'Float', 'to_min': 'Float', 'to_max': 'Float',
+    'curve': 'Bool', 'power': 'Float', 'curve_range': 'Float',
+    'terrace': 'Bool', 'step_height': 'Float', 'step_softness': 'Float',
+    'blur': 'Bool', 'iterations': 'Int', 'flatten': 'Bool', 'flat_level': 'Float',
+    'flat_x': 'Float', 'flat_y': 'Float', 'flat_radius': 'Float', 'flat_fade': 'Float',
+    'inflate': 'Bool', 'distance': 'Float',
 }
 ENUMS = {'source': SOURCES, 'blend': BLENDS, 'paint': PAINT}
 CONTROLS = ('Size X', 'Size Y', 'Paint Guide', 'Use Painted Masks')
 
 
-def build():
+# Blender stores these modes on texture nodes, not on their input sockets.
+# Share a graph only between layers with the same modes. Slider values remain
+# on the individual group instances, including after a layer is duplicated.
+MODES = {
+    'NOISE': ('dimensions', 'fractal', 'normalize'),
+    'MAGIC': ('depth',),
+    'VORONOI': ('dimensions', 'feature', 'metric', 'normalize'),
+    'WAVE': ('wave_type', 'direction', 'profile'),
+}
+
+
+# Keep the original socket identifiers stable when upgrading older scenes.
+SUB_INPUTS = {k: INPUTS[k] for k in (
+    'scale', 'detail', 'roughness', 'seed', 'rotation', 'offset_x', 'offset_y', 'scale_x', 'scale_y',
+    'lacunarity', 'distortion', 'fractal_offset', 'gain', 'randomness', 'smoothness', 'exponent',
+    'magic_distortion', 'detail_scale', 'phase')}
+STACK_INPUTS = {'auto_height': 'Bool', 'global_height': 'Float'}
+
+
+def _variant(settings):
+    keys = MODES.get(settings.source, ())
+    return ':'.join([settings.source if keys else 'BASE', *(str(getattr(settings, k)) for k in keys)])
+
+
+def build(layer, current=None):
+    variant = _variant(layer)
+    if layer.source in MODES:
+        variant += '/' + layer.height_mode
+        if layer.use_warp:
+            variant += '/' + _variant(layer.warp_x) + '/' + _variant(layer.warp_y)
+
+    def matches(tree):
+        return tree.get('tsg_relief_core') == SCHEMA and tree.get('tsg_variant') == variant
+
+    if current and matches(current):
+        return current
     for tree in bpy.data.node_groups:
-        if tree.get('tsg_relief_core') == SCHEMA and not tree.library:
+        if not tree.library and matches(tree):
             return tree
-    tree = bpy.data.node_groups.new('TSG • Terrain layer', 'GeometryNodeTree')
+    tree = bpy.data.node_groups.new('TSG • Terrain layer • ' + variant, 'GeometryNodeTree')
     try:
-        _populate(tree)
+        _populate(tree, layer)
+        tree['tsg_variant'] = variant
         tree['tsg_relief_core'] = SCHEMA
         return tree
     except Exception:
@@ -6818,11 +7167,15 @@ def build():
         raise
 
 
-def _populate(tree):
+def _populate(tree, layer):
     tree.interface.new_socket(name='Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    controls = dict(INPUTS, **STACK_INPUTS)
+    if layer.source in MODES and layer.use_warp:
+        for prefix in ('x_', 'y_'):
+            controls.update({prefix + key: kind for key, kind in SUB_INPUTS.items()})
     for key, kind in [('Geometry', 'Geometry'), ('Size X', 'Float'), ('Size Y', 'Float'),
                       ('Paint Guide', 'Object'), ('Use Painted Masks', 'Bool'),
-                      ('Mask Attribute', 'String'), ('Enabled', 'Bool'), *INPUTS.items()]:
+                      ('Mask Attribute', 'String'), ('Enabled', 'Bool'), *controls.items()]:
         socket = tree.interface.new_socket(name=key, in_out='INPUT', socket_type='NodeSocket' + kind)
         if hasattr(socket, 'force_non_field') and kind in {'Int', 'Float', 'Bool'}:
             socket.force_non_field = True
@@ -6833,7 +7186,7 @@ def _populate(tree):
         n = tree.nodes.new(kind)
         n.label = label
         n.location = (col * 230, -rows.get(col, 0) * 370)
-        rows[col] = rows.get(col, 0) + (2 if kind == 'ShaderNodeTexNoise' else 1)
+        rows[col] = rows.get(col, 0) + (2 if kind.startswith('ShaderNodeTex') else 1)
         return n
 
     def plug(value, port):
@@ -6842,12 +7195,14 @@ def _populate(tree):
         else:
             port.default_value = value
 
-    def calc(op, label, col, a, b=None):
+    def calc(op, label, col, a, b=None, c=None):
         n = node('ShaderNodeMath', label, col)
         n.operation = op
         plug(a, n.inputs[0])
         if b is not None:
             plug(b, n.inputs[1])
+        if c is not None:
+            plug(c, n.inputs[2])
         return n.outputs[0]
 
     def choose(test, yes, no, label, col, kind='FLOAT'):
@@ -6883,6 +7238,107 @@ def _populate(tree):
             plug(value, n.inputs[port])
         return n.outputs['Fac']
 
+    def texture(settings, ports_in, coords, scale, random_span=None):
+        kind = settings.source
+        tex = node('ShaderNodeTex' + kind.title(), 'Layer texture', 8)
+        ports = tex.inputs
+        plug(scale, ports['Scale'])
+        dims = settings.dimensions if kind in {'NOISE', 'VORONOI'} else '2D'
+        if kind == 'NOISE':
+            tex.noise_dimensions, tex.noise_type = dims, settings.fractal
+            tex.normalize = settings.normalize
+        elif kind == 'VORONOI':
+            tex.voronoi_dimensions, tex.feature = dims, settings.feature
+            tex.distance, tex.normalize = settings.metric, settings.normalize
+        elif kind == 'MAGIC':
+            tex.turbulence_depth = settings.depth
+        else:
+            tex.wave_type, tex.wave_profile = settings.wave_type, settings.profile
+            tex.bands_direction, tex.rings_direction = settings.direction, 'Z'
+
+        if random_span is not None:
+            # One random translation per texture, constant across all vertices.
+            shift = node('FunctionNodeRandomValue', 'Domain seed', 5)
+            shift.data_type = 'FLOAT_VECTOR'
+            plug(calc('MULTIPLY', 'Negative extent', 4, random_span, -1.), shift.inputs['Min'])
+            plug(xyz(random_span, random_span, random_span, 'Seed extent', 4), shift.inputs['Max'])
+            # Unlinked ID implicitly uses the vertex index, producing speckles.
+            plug(node('FunctionNodeInputInt', 'Constant ID', 4).outputs[0], shift.inputs['ID'])
+            plug(ports_in['seed'], shift.inputs['Seed'])
+            shifted = node('ShaderNodeVectorMath', 'Domain position', 7)
+            shifted.operation = 'ADD'
+            plug(coords, shifted.inputs[0])
+            plug(shift.outputs['Value'], shifted.inputs[1])
+            coords = shifted.outputs[0]
+            if dims == '4D':
+                plug(ports_in['seed'], ports['W'])
+            if kind == 'WAVE':
+                plug(ports_in['phase'], ports['Phase Offset'])
+        elif kind == 'WAVE':
+            # Shift phase instead of moving the center of the rings.
+            phase = calc('ADD', 'Wave phase', 6, ports_in['phase'],
+                         calc('MULTIPLY', 'Seed phase', 5, ports_in['seed'], 2.39996323))
+            plug(phase, ports['Phase Offset'])
+        elif dims == '4D':
+            # Preserve the exact W coordinate used by existing Noise layers.
+            plug(ports_in['seed'], ports['W'])
+        else:
+            # Offset in texture space so even very large landscapes get
+            # distinct seeds. 3D follows the incoming relief, 2D stays flat.
+            seed = node('ShaderNodeTexWhiteNoise', 'Seed offset', 3)
+            seed.noise_dimensions = '1D'
+            plug(ports_in['seed'], seed.inputs['W'])
+            offset = node('ShaderNodeVectorMath', 'Texture offset', 4)
+            offset.operation = 'SCALE'
+            plug(seed.outputs['Color'], offset.inputs[0])
+            plug(calc('DIVIDE', 'Offset scale', 3, 16., scale), offset.inputs['Scale'])
+            shifted = node('ShaderNodeVectorMath', 'Seeded position', 5)
+            shifted.operation = 'ADD'
+            if dims == '3D':
+                coords = xyz(axes.outputs['X'], axes.outputs['Y'], z, 'Surface position', 4)
+            plug(coords, shifted.inputs[0])
+            plug(offset.outputs[0], shifted.inputs[1])
+            coords = shifted.outputs[0]
+        if dims == '1D':
+            axis = node('ShaderNodeSeparateXYZ', 'Band axis', 6)
+            plug(coords, axis.inputs[0])
+            plug(axis.outputs['X'], ports['W'])
+        else:
+            plug(coords, ports['Vector'])
+
+        for port, key in [('Detail', 'detail'), ('Roughness', 'roughness'), ('Lacunarity', 'lacunarity'),
+                          ('Offset', 'fractal_offset'), ('Gain', 'gain'), ('Randomness', 'randomness'),
+                          ('Smoothness', 'smoothness'), ('Exponent', 'exponent'),
+                          ('Detail Scale', 'detail_scale'), ('Detail Roughness', 'roughness'),
+                          ('Distortion', 'magic_distortion' if kind == 'MAGIC' else 'distortion')]:
+            if port in ports and ports[port].enabled:
+                plug(ports_in[key], ports[port])
+        if kind == 'VORONOI':
+            return tex.outputs['Radius' if settings.feature == 'N_SPHERE_RADIUS' else 'Distance']
+        return tex.outputs['Factor']
+
+    def stretch(vector, inputs):
+        n = node('ShaderNodeVectorMath', 'Axis scale', 3)
+        n.operation = 'MULTIPLY'
+        plug(vector, n.inputs[0])
+        plug(xyz(inputs['scale_x'], inputs['scale_y'], 1., 'Axis factors', 2), n.inputs[1])
+        return n.outputs[0]
+
+    def warp_axis(settings, prefix, coords, span, size):
+        inputs = {k: g[prefix + k] for k in SUB_INPUTS}
+        move = node('ShaderNodeVectorMath', 'SubNoise origin', 3)
+        move.operation = 'SUBTRACT'
+        plug(coords, move.inputs[0])
+        plug(xyz(inputs['offset_x'], inputs['offset_y'], 0., 'SubNoise offset', 2), move.inputs[1])
+        turn = node('ShaderNodeVectorRotate', 'SubNoise rotation', 4)
+        turn.rotation_type, turn.invert = 'Z_AXIS', True
+        plug(move.outputs[0], turn.inputs['Vector'])
+        plug(inputs['rotation'], turn.inputs['Angle'])
+        uv = stretch(turn.outputs[0], inputs)
+        frequency = calc('DIVIDE', 'SubNoise frequency', 5, inputs['scale'], size)
+        signal = texture(settings, inputs, uv, frequency, span)
+        return calc('SUBTRACT', 'Center ' + prefix[0].upper() + ' coordinates', 9, signal, .5)
+
     def ramp(x, start, end, label, col, reverse=False):
         n = node('ShaderNodeMapRange', label, col)
         n.clamp = True
@@ -6899,6 +7355,45 @@ def _populate(tree):
         last = calc('ADD', label + ' end', 4, hi, fade)
         return calc('MULTIPLY', label, 6, ramp(x, first, lo, 'Lower edge', 5),
                     ramp(x, hi, last, 'Upper edge', 5, True))
+
+    def modify_height(value, flat):
+        # Apply modifiers to this layer only, before blending into the surface.
+        remap = node('ShaderNodeMapRange', 'Remap heights', 16)
+        remap.clamp = True
+        plug(value, remap.inputs['Value'])
+        for key in ('from_min', 'from_max', 'to_min', 'to_max'):
+            plug(g[key], remap.inputs[key.replace('_', ' ').title()])
+        value = choose(g['remap'], remap.outputs['Result'], value, 'Remap Values', 17)
+        magnitude = calc('ABSOLUTE', 'Height magnitude', 17, value)
+        unit = calc('DIVIDE', 'Relative height', 18, magnitude, g['curve_range'])
+        curved = calc('POWER', 'Power curve', 18, unit, g['power'])
+        sign = calc('SIGN', 'Height sign', 17, value)
+        curved = calc('MULTIPLY', 'Signed height', 19, curved, calc('MULTIPLY', 'Extent', 18, sign, g['curve_range']))
+        value = choose(g['curve'], curved, value, 'Curve', 19)
+
+        steps = calc('DIVIDE', 'Step number', 19, value, g['step_height'])
+        base = calc('FLOOR', 'Lower terrace', 20, steps)
+        fraction = calc('FRACT', 'Step progress', 20, steps)
+        half = calc('MULTIPLY', 'Half transition', 19, g['step_softness'], .5)
+        edge = ramp(fraction, calc('SUBTRACT', 'Start', 20, .5, half),
+                    calc('ADD', 'End', 20, .5, half), 'Terrace edge', 21)
+        level = calc('MULTIPLY', 'Step elevation', 22, calc('ADD', 'Steps', 21, base, edge), g['step_height'])
+        value = choose(g['terrace'], level, value, 'Terracing', 22)
+        blur = node('GeometryNodeBlurAttribute', 'Smooth neighboring heights', 22)
+        blur.data_type = 'FLOAT'
+        plug(value, blur.inputs['Value'])
+        plug(g['iterations'], blur.inputs['Iterations'])
+        value = choose(g['blur'], blur.outputs['Value'], value, 'Blur', 23)
+
+        dist = node('ShaderNodeVectorMath', 'Distance to flat area', 20)
+        dist.operation = 'DISTANCE'
+        plug(flat, dist.inputs[0])
+        plug(xyz(g['flat_x'], g['flat_y'], 0., 'Flatten center', 19), dist.inputs[1])
+        end = calc('ADD', 'Flatten falloff', 21, g['flat_radius'], g['flat_fade'])
+        factor = ramp(dist.outputs['Value'], g['flat_radius'], end, 'Flatten weight', 22, True)
+        delta = calc('SUBTRACT', 'Level difference', 23, g['flat_level'], value)
+        level = calc('MULTIPLY_ADD', 'Flattened height', 24, factor, delta, value)
+        return choose(g['flatten'], level, value, 'Flatten Area', 25)
 
     def image_data(image, x, y, label, flip=None):
         u, v = [calc('ADD', axis + ' center', 7, .5,
@@ -6928,19 +7423,46 @@ def _populate(tree):
     rotate.rotation_type, rotate.invert = 'Z_AXIS', True
     plug(source_xy, rotate.inputs['Vector'])
     plug(g['rotation'], rotate.inputs['Angle'])
-    coords = rotate.outputs[0]
+    coords = stretch(rotate.outputs[0], g)
     axes = node('ShaderNodeSeparateXYZ', 'Rotated axes', 3)
     link(coords, axes.inputs[0])
-    field = noise(coords, g['scale'], g['seed'], g['detail'], g['roughness'], 'Relief noise', 4)
-    signed = calc('SUBTRACT', 'Signed noise', 6, calc('MULTIPLY', 'Full range', 5, field, 2.), 1.)
-    ridge = calc('SUBTRACT', 'Ridge profile', 8, 1., calc('ABSOLUTE', 'Fold', 7, signed))
-    phase = calc('MULTIPLY', 'Spacing', 5, axes.outputs['X'], g['scale'])
-    phase = calc('ADD', 'Bend', 7, phase, calc('MULTIPLY', 'Drift', 6, signed, .28))
-    wave = calc('SINE', 'Dunes', 9, calc('MULTIPLY', 'Cycles', 8, phase, 2 * pi))
-    red, valid = image_data(g['elevation'], axes.outputs['X'], axes.outputs['Y'], 'Elevation', g['flip_y'])
-    raster = calc('SUBTRACT', 'Image zero', 13, red, g['midlevel'])
-    shape = select(g['source'], [signed, ridge, wave, 1., raster], 'Terrain source', 14)
-    h = calc('ADD', 'Level', 16, calc('MULTIPLY', 'Amplitude', 15, shape, g['height']), g['bias'])
+    if layer.source in MODES:
+        span = calc('MINIMUM', 'Terrain span', 3, g['Size X'], g['Size Y'])
+        if layer.use_warp:
+            size = calc('MULTIPLY', 'Domain size', 4, span, g['warp_size'])
+            u = warp_axis(layer.warp_x, 'x_', coords, span, size)
+            v = warp_axis(layer.warp_y, 'y_', coords, span, size)
+            # Replace the lookup coordinates, leaving the original mask space intact.
+            warped = xyz(u, v, 0., 'Warped coordinates', 10)
+            field = texture(layer, g, warped, g['main_scale'], 1000.)
+        else:
+            field = texture(layer, g, coords, g['scale'])
+        if layer.height_mode == 'SCALED':
+            reference = choose(g['auto_height'], calc('MULTIPLY', 'One fifth of span', 10, span, .2),
+                               g['global_height'], 'Global height', 11)
+            amplitude = calc('MULTIPLY', 'Height multiplier', 12, reference, g['height_multiplier'])
+            centered = calc('SUBTRACT', 'Center signal', 12, field, .5)
+            h = calc('MULTIPLY_ADD', 'Offset in meters', 15, centered, amplitude, g['height_offset'])
+        else:
+            centered = calc('SUBTRACT', 'Texture midlevel', 9, field, g['midlevel'])
+            shape = calc('MULTIPLY', 'Signed texture', 10, centered, 2.)
+        ok = True
+    else:
+        # Keep the original shared graph and socket order for the other sources.
+        field = noise(coords, g['scale'], g['seed'], g['detail'], g['roughness'], 'Relief noise', 4)
+        signed = calc('SUBTRACT', 'Signed noise', 6, calc('MULTIPLY', 'Full range', 5, field, 2.), 1.)
+        ridge = calc('SUBTRACT', 'Ridge profile', 8, 1., calc('ABSOLUTE', 'Fold', 7, signed))
+        phase = calc('MULTIPLY', 'Spacing', 5, axes.outputs['X'], g['scale'])
+        phase = calc('ADD', 'Bend', 7, phase, calc('MULTIPLY', 'Drift', 6, signed, .28))
+        wave = calc('SINE', 'Dunes', 9, calc('MULTIPLY', 'Cycles', 8, phase, 2 * pi))
+        red, valid = image_data(g['elevation'], axes.outputs['X'], axes.outputs['Y'], 'Elevation', g['flip_y'])
+        raster = calc('SUBTRACT', 'Image zero', 13, red, g['midlevel'])
+        shape = select(g['source'], [signed, ridge, wave, 1., raster], 'Terrain source', 14)
+        image_source = calc('COMPARE', 'Uses elevation image', 19, g['source'], 4.)
+        ok = choose(image_source, valid, True, 'Elevation available', 20, 'BOOLEAN')
+    if layer.source not in MODES or layer.height_mode == 'CLASSIC':
+        h = calc('ADD', 'Level', 16, calc('MULTIPLY', 'Amplitude', 15, shape, g['height']), g['bias'])
+    h = modify_height(h, flat)
 
     # Evaluate all masks on the surface handed to this layer, before changing Z.
     normal = node('GeometryNodeInputNormal', 'Incoming normal', 0)
@@ -6975,6 +7497,7 @@ def _populate(tree):
     painted = calc('GREATER_THAN', 'Uses paint', 19, g['paint'], 0.)
     valid_paint = choose(painted, paint_valid, 1., 'Valid painted area', 20)
     strength = calc('MULTIPLY', 'Paint coverage', 21, g['opacity'], valid_paint)
+    strength = calc('MULTIPLY', 'Mix factor', 21, strength, g['mix_factor'])
     weight = calc('MULTIPLY', 'Layer influence', 22, weight, strength)
     store = node('GeometryNodeStoreNamedAttribute', 'Effective layer mask', 23)
     store.data_type, store.domain = 'FLOAT', 'POINT'
@@ -6988,20 +7511,31 @@ def _populate(tree):
     delta = calc('SUBTRACT', 'Absolute level minus Z', 17, h, z)
     change = select(g['blend'], [h, calc('MULTIPLY', 'Cut', 17, h, -1.), delta,
                     calc('MAXIMUM', 'Raise only', 18, delta, 0.),
-                    calc('MINIMUM', 'Lower only', 18, delta, 0.)], 'Blend mode', 19)
+                    calc('MINIMUM', 'Lower only', 18, delta, 0.),
+                    calc('SMOOTH_MAX', 'Rounded union', 18, delta, 0., g['rounding']),
+                    calc('SMOOTH_MIN', 'Rounded cut', 18, delta, 0., g['rounding']),
+                    calc('SUBTRACT', 'Multiply', 18, calc('MULTIPLY', 'Product', 17, h, z), z),
+                    calc('SUBTRACT', 'Difference', 18, calc('ABSOLUTE', 'Gap', 17, delta), z)],
+                    'Blend mode', 19)
     lift = calc('MULTIPLY', 'Masked displacement', 24, change, read.outputs['Attribute'])
     offset = node('GeometryNodeSetPosition', 'Apply terrain layer', 26)
     link(store.outputs['Geometry'], offset.inputs['Geometry'])
     link(xyz(0., 0., lift, 'Vertical only', 25), offset.inputs['Offset'])
-    image_source = calc('GREATER_THAN', 'Uses elevation image', 19, g['source'], 3.5)
-    ok = choose(image_source, valid, True, 'Elevation available', 20, 'BOOLEAN')
+    inflate = node('GeometryNodeSetPosition', 'Inflate along surface normal', 27)
+    push = node('ShaderNodeVectorMath', 'Normal displacement', 26)
+    push.operation = 'SCALE'
+    plug(normal.outputs[0], push.inputs[0])
+    plug(calc('MULTIPLY', 'Masked distance', 25, g['distance'], read.outputs['Attribute']), push.inputs['Scale'])
+    plug(offset.outputs[0], inflate.inputs['Geometry'])
+    plug(push.outputs[0], inflate.inputs['Offset'])
+    surface = choose(g['inflate'], inflate.outputs[0], offset.outputs[0], 'Inflate / Deflate', 28, 'GEOMETRY')
     mask_ok = choose(g['use_image'], mask_valid, True, 'Mask available', 20, 'BOOLEAN')
     ok = choose(mask_ok, ok, False, 'Check image dependencies', 21, 'BOOLEAN')
     can_paint = choose(painted, g['Use Painted Masks'], True, 'Paint enabled', 21, 'BOOLEAN')
     ok = choose(can_paint, ok, False, 'Check paint guide', 22, 'BOOLEAN')
     active = choose(g['Enabled'], ok, False, 'Visible', 24, 'BOOLEAN')
-    result = choose(active, offset.outputs[0], g['Geometry'], 'Bypass inactive layer', 27, 'GEOMETRY')
-    link(result, node('NodeGroupOutput', 'Surface', 28).inputs[0])
+    result = choose(active, surface, g['Geometry'], 'Bypass inactive layer', 29, 'GEOMETRY')
+    link(result, node('NodeGroupOutput', 'Surface', 30).inputs[0])
 ```
 
 ## road_tools.py
@@ -7186,11 +7720,12 @@ from uuid import uuid4
 import bpy
 from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty,
                        IntProperty, PointerProperty, StringProperty)
-from . import operators, relief_nodes as core, vegetation
+from . import operators, relief_nodes as core, vegetation, extent
 
 KEY = 'tsg_relief_uid'
 SCATTER_KEY = 'tsg_relief_scatter'
 SCATTER_PREFIX = 'GeoScatter_Layer_'
+MODE_KEYS = tuple(dict.fromkeys(key for keys in core.MODES.values() for key in keys))
 
 
 def _private_tree(obj):
@@ -7209,6 +7744,13 @@ def _enabled(stack, layer):
 
 
 def _write(node, layer, stack):
+    # The interface keeps the same geometry and control socket identifiers
+    # across variants, including groups saved by 2.32.1 and 2.32.2.
+    template = core.build(layer, node.node_tree)
+    if node.node_tree != template:
+        node.node_tree = template
+        for port in list(node.inputs)[1:]:
+            port.hide = True
     node.label = layer.name
     node.inputs['Enabled'].default_value = _enabled(stack, layer)
     for key in core.INPUTS:
@@ -7216,12 +7758,24 @@ def _write(node, layer, stack):
         if key in core.ENUMS:
             value = next(i for i, item in enumerate(core.ENUMS[key]) if item[0] == value)
         node.inputs[key].default_value = value
+    for key in core.STACK_INPUTS:
+        node.inputs[key].default_value = getattr(stack, key)
+    if layer.source in core.MODES and layer.use_warp:
+        for axis in ('x', 'y'):
+            sub = getattr(layer, 'warp_' + axis)
+            for key in core.SUB_INPUTS:
+                node.inputs[axis + '_' + key].default_value = getattr(sub, key)
     node.inputs['Mask Attribute'].default_value = core.MASK_PREFIX + layer.uid
 
 
 def _update(layer, context):
     obj = layer.id_data
-    if not layer.uid or not obj or not obj.is_editable or not operators.modifier(obj):
+    if not obj or not obj.is_editable or not operators.modifier(obj):
+        return
+    if isinstance(layer, TSG_PG_subnoise):
+        layer = next((item for item in obj.tsg_relief.layers
+                      if item.warp_x == layer or item.warp_y == layer), None)
+    if not layer or not layer.uid:
         return
     tree = _private_tree(obj)
     node = tree.nodes.get(core.MASK_PREFIX + layer.uid)
@@ -7243,7 +7797,56 @@ def _toggle(name, default=False):
     return BoolProperty(name=name, default=default, options=set(), update=_update)
 
 
-class TSG_PG_relief_layer(bpy.types.PropertyGroup):
+def _mode(name, items, default=None):
+    return EnumProperty(name=name, items=[(key, label, '') for key, label in items],
+                        default=default or items[0][0], options=set(), update=_update)
+
+
+DIMENSIONS = [('1D', '1D'), ('2D', '2D'), ('3D', '3D'), ('4D', '4D')]
+
+
+class _TextureSettings:
+    scale_x: _float('Scale X', 1., .0001, 1000., soft_max=5.)
+    scale_y: _float('Scale Y', 1., .0001, 1000., soft_max=5.)
+    roughness: _float('Roughness', .5, 0., 1.)
+    fractal: _mode('Fractal', [('FBM', 'fBM'), ('MULTIFRACTAL', 'Multifractal'),
+                               ('RIDGED_MULTIFRACTAL', 'Ridged Multifractal'),
+                               ('HYBRID_MULTIFRACTAL', 'Hybrid Multifractal'),
+                               ('HETERO_TERRAIN', 'Hetero Terrain')])
+    normalize: _toggle('Normalize', True)
+    lacunarity: _float('Lacunarity', 2., .01, 10.)
+    distortion: _float('Distortion', 0., -100., 100., soft_min=-5., soft_max=5.)
+    fractal_offset: _float('Offset', 1., -10., 10.)
+    gain: _float('Gain', 1., 0., 10.)
+    depth: IntProperty(name='Depth', default=2, min=0, max=10, options=set(), update=_update)
+    magic_distortion: _float('Distortion', 1., -100., 100., soft_min=-5., soft_max=5.)
+    feature: _mode('Feature', [('F1', 'F1'), ('F2', 'F2'), ('SMOOTH_F1', 'Smooth F1'),
+                               ('DISTANCE_TO_EDGE', 'Distance to Edge'), ('N_SPHERE_RADIUS', 'N-Sphere Radius')])
+    metric: _mode('Distance', [('EUCLIDEAN', 'Euclidean'), ('MANHATTAN', 'Manhattan'),
+                               ('CHEBYCHEV', 'Chebychev'), ('MINKOWSKI', 'Minkowski')])
+    randomness: _float('Randomness', 1., 0., 1.)
+    smoothness: _float('Smoothness', .5, 0., 1.)
+    exponent: _float('Exponent', 2., .1, 32.)
+    wave_type: _mode('Pattern', [('BANDS', 'Bands'), ('RINGS', 'Rings')])
+    direction: _mode('Direction', [('X', 'X'), ('Y', 'Y'), ('DIAGONAL', 'Diagonal')])
+    profile: _mode('Profile', [('SIN', 'Sine'), ('SAW', 'Saw'), ('TRI', 'Triangle')])
+    detail_scale: _float('Detail Scale', 1., .001, 1000., soft_max=10.)
+    phase: _float('Phase Offset', 0., -1000., 1000., subtype='ANGLE')
+    rotation: _float('Rotation', 0., radians(-360), radians(360), subtype='ANGLE')
+    offset_x: _float('Offset X', 0., -100000., 100000., unit='LENGTH')
+    offset_y: _float('Offset Y', 0., -100000., 100000., unit='LENGTH')
+
+
+class TSG_PG_subnoise(_TextureSettings, bpy.types.PropertyGroup):
+    source: EnumProperty(name='Type', items=[v for v in core.SOURCES if v[0] in core.MODES],
+                         options=set(), update=_update)
+    dimensions: _mode('Dimensions', DIMENSIONS, '2D')
+    scale: _float('Scale', 1., .001, 1000., soft_max=10.)
+    detail: _float('Detail', 15., 0., 15.)
+    seed: IntProperty(name='Seed', default=0, min=0, max=100000, options=set(), update=_update)
+
+
+class TSG_PG_relief_layer(_TextureSettings, bpy.types.PropertyGroup):
     uid: StringProperty(options={'HIDDEN'})
     scatter_group: StringProperty(options={'HIDDEN'})
     name: StringProperty(name='Name', default='Layer', options=set(), update=_update)
@@ -7255,11 +7858,41 @@ class TSG_PG_relief_layer(bpy.types.PropertyGroup):
     bias: _float('Bias', 0., -100000., 100000., unit='LENGTH')
     scale: _float('Scale', .15, .00001, 1000., soft_max=1., precision=4)
     detail: _float('Detail', 4., 0., 15.)
-    roughness: _float('Roughness', .5, 0., 1.)
+    dimensions: _mode('Dimensions', DIMENSIONS, '4D')
     seed: IntProperty(name='Seed', default=1, min=0, max=100000, options=set(), update=_update)
-    rotation: _float('Rotation', 0., radians(-360), radians(360), subtype='ANGLE')
-    offset_x: _float('Offset X', 0., -100000., 100000., unit='LENGTH')
-    offset_y: _float('Offset Y', 0., -100000., 100000., unit='LENGTH')
+    use_warp: _toggle('Domain Warping')
+    warp_x: PointerProperty(type=TSG_PG_subnoise)
+    warp_y: PointerProperty(type=TSG_PG_subnoise)
+    warp_size: _float('Warp Size', 10., .001, 1000., soft_max=25.,
+                      description='Domain size in multiples of the shorter terrain side')
+    main_scale: _float('Main Scale', 5., .001, 1000., soft_max=20.)
+    height_mode: _mode('Height Mode', [('CLASSIC', 'Classic'), ('SCALED', 'Scaled')])
+    height_multiplier: _float('Height Multiplier', 5., -1000., 1000., soft_min=-10., soft_max=10.)
+    height_offset: _float('Midlevel', 0., -100000., 100000., unit='LENGTH',
+                          description='Vertical offset after applying the height multipliers')
+    mix_factor: _float('Mix Factor', 1., 0., 1., subtype='FACTOR')
+    rounding: _float('Smoothness', .5, .00001, 100000., unit='LENGTH')
+    remap: _toggle('Remap Values')
+    from_min: _float('From Min', -1., -100000., 100000., unit='LENGTH')
+    from_max: _float('From Max', 1., -100000., 100000., unit='LENGTH')
+    to_min: _float('To Min', 0., -100000., 100000., unit='LENGTH')
+    to_max: _float('To Max', 1., -100000., 100000., unit='LENGTH')
+    curve: _toggle('Curve')
+    power: _float('Power', 1.5, .1, 4.)
+    curve_range: _float('Reference Height', 5., .001, 100000., unit='LENGTH')
+    terrace: _toggle('Terracing')
+    step_height: _float('Step Height', .5, .0001, 100000., unit='LENGTH')
+    step_softness: _float('Softness', .25, .0001, 1., subtype='FACTOR')
+    blur: _toggle('Blur')
+    iterations: IntProperty(name='Iterations', default=3, min=1, max=100, options=set(), update=_update)
+    flatten: _toggle('Flatten Area')
+    flat_level: _float('Level', 0., -100000., 100000., unit='LENGTH')
+    flat_x: _float('Center X', 0., -100000., 100000., unit='LENGTH')
+    flat_y: _float('Center Y', 0., -100000., 100000., unit='LENGTH')
+    flat_radius: _float('Radius', 3., 0., 100000., unit='LENGTH')
+    flat_fade: _float('Fade', 2., .0001, 100000., unit='LENGTH')
+    inflate: _toggle('Inflate / Deflate')
+    distance: _float('Distance', .1, -1000., 1000., unit='LENGTH')
     elevation: PointerProperty(name='Heightmap', type=bpy.types.Image, update=_update)
     midlevel: _float('Midlevel', .5, 0., 1.)
     flip_y: _toggle('Flip Y')
@@ -7287,7 +7920,20 @@ class TSG_PG_relief_layer(bpy.types.PropertyGroup):
     invert: _toggle('Invert mask')
 
 
+def _update_height(stack, context):
+    for layer in stack.layers:
+        if layer.source in core.MODES and layer.height_mode == 'SCALED':
+            _update(layer, context)
+
+
 class TSG_PG_relief_stack(bpy.types.PropertyGroup):
+    tab: EnumProperty(items=[('LAYER', 'Layer', ''), ('BLEND', 'Blending', ''),
+                             ('MODS', 'Modifiers', '')], options=set())
+    auto_height: BoolProperty(name='Auto Height', default=True, options=set(), update=_update_height,
+                              description='Set the global height to 20% of the shorter terrain side')
+    global_height: FloatProperty(name='Global Height', default=200., min=0., max=100000.,
+                                 unit='LENGTH', options=set(), update=_update_height)
+
     layers: CollectionProperty(type=TSG_PG_relief_layer)
     active: IntProperty(default=0, min=0, options=set())
     solo: StringProperty(options={'HIDDEN'})
@@ -7319,23 +7965,22 @@ def _endpoints(tree):
     raise ValueError('A terrain layer connection is broken or branched.')
 
 
-def _wire(obj, tree, endpoints, template):
+def _wire(obj, tree, endpoints):
     stack = obj.tsg_relief
     incoming, target, ctrl, existing = endpoints
     for index, layer in enumerate(stack.layers):
         node = existing.pop(layer.uid, None)
         if not node:
             node = tree.nodes.new('GeometryNodeGroup')
-            node.node_tree = template
             node[KEY] = layer.uid
             node.name = core.MASK_PREFIX + layer.uid
             node.width = 205
-            for key in core.CONTROLS:
-                tree.links.new(ctrl.outputs[key], node.inputs[key])
-            for port in list(node.inputs)[1:]:
-                port.hide = True
-        node.location = (index * 270 - 1100, 7700)
         _write(node, layer, stack)
+        for key in core.CONTROLS:
+            if not node.inputs[key].is_linked:
+                anchor = tree.nodes.get(extent.ANCHOR + key[-1]) if key.startswith('Size ') else None
+                tree.links.new(anchor.outputs[0] if anchor else ctrl.outputs[key], node.inputs[key])
+        node.location = (index * 270 - 1100, 7700)
         tree.links.new(incoming, node.inputs['Geometry'])
         incoming = node.outputs['Geometry']
     tree.links.new(incoming, target)
@@ -7429,11 +8074,15 @@ def _stop_if_previewed(obj, layer):
         vegetation.stop_preview(obj)
 
 
-def _append(stack, name, **values):
+def _append(stack, name, copy_from=None, **values):
     item = stack.layers.add()
     item.name = name
     for key, value in values.items():
         setattr(item, key, value)
+    if copy_from is not None:
+        for source, target in ((copy_from.warp_x, item.warp_x), (copy_from.warp_y, item.warp_y)):
+            for key in ('source', *core.SUB_INPUTS, *MODE_KEYS):
+                setattr(target, key, getattr(source, key))
     item.uid = uuid4().hex[:12]
     return item
 
@@ -7456,6 +8105,7 @@ class TSG_OT_relief(bpy.types.Operator):
     bl_options = {'UNDO'}
     action: EnumProperty(items=[
         ('ADD', 'Add layer', 'Insert after the selected terrain layer'),
+        ('WARP', 'Warped Noise', 'Use two textures as coordinates for a third, with scaled height'),
         ('COPY', 'Duplicate', 'Copy this layer and all its mask settings'),
         ('REMOVE', 'Remove', 'Remove the selected terrain layer'),
         ('UP', 'Move up', 'Apply this layer earlier'), ('DOWN', 'Move down', 'Apply this layer later'),
@@ -7488,7 +8138,7 @@ class TSG_OT_relief(bpy.types.Operator):
         action = self.action
         if action == 'EXAMPLE' and count:
             return {'CANCELLED'}
-        if action not in {'ADD', 'EXAMPLE'} and not 0 <= index < count:
+        if action not in {'ADD', 'WARP', 'EXAMPLE'} and not 0 <= index < count:
             return {'CANCELLED'}
         if action == 'PREVIEW':
             layer = layers[index]
@@ -7508,7 +8158,6 @@ class TSG_OT_relief(bpy.types.Operator):
             if action == 'UNLINK':
                 _remove_scatter_mask(obj, tree, layers[index])
                 return {'FINISHED'}
-            template = core.build()
             if action == 'REMOVE':
                 _remove_scatter_mask(obj, tree, layers[index])
         except (RuntimeError, ValueError, KeyError, TypeError) as exc:
@@ -7516,18 +8165,27 @@ class TSG_OT_relief(bpy.types.Operator):
             return {'CANCELLED'}
         if action == 'EXAMPLE':
             _example(obj)
-        elif action in {'ADD', 'COPY'}:
+        elif action in {'ADD', 'WARP', 'COPY'}:
             if action == 'COPY':
                 source = layers[index]
-                _append(stack, source.name + ' • copy', enabled=source.enabled,
-                        **{k: getattr(source, k) for k in core.INPUTS})
+                _append(stack, source.name + ' • copy', enabled=source.enabled, copy_from=source,
+                        use_warp=source.use_warp, height_mode=source.height_mode,
+                        **{k: getattr(source, k) for k in (*core.INPUTS, *MODE_KEYS)})
+            elif action == 'WARP':
+                _append(stack, 'Warped Noise ' + str(count + 1), source='NOISE', seed=count * 13,
+                        dimensions='2D', detail=5., use_warp=True, height_mode='SCALED')
             else:
                 title = next(title for key, title, _ in core.SOURCES if key == self.source)
-                defaults = dict(source=self.source, seed=1 + count * 13)
-                if self.source == 'FLAT':
+                defaults = dict(source=self.source, seed=1 + count * 13, dimensions='2D')
+                if self.source == 'NOISE':
+                    defaults.update(detail=5.)
+                elif self.source == 'VORONOI':
+                    defaults.update(detail=0.)
+                elif self.source == 'FLAT':
                     span = min(operators.socket(operators.modifier(obj), k).value for k in ('Size X', 'Size Y'))
                     defaults.update(blend='REPLACE', use_radius=True, radius=span * .12, edge=span * .08)
                 _append(stack, title + ' ' + str(count + 1), **defaults)
+            stack.tab = 'LAYER'
             stack.active = index + 1
             layers.move(count, stack.active)
             stack.solo = ''
@@ -7549,12 +8207,13 @@ class TSG_OT_relief(bpy.types.Operator):
             for layer in layers:
                 if not _enabled(stack, layer):
                     _stop_if_previewed(obj, layer)
-        _wire(obj, tree, endpoints, template)
+        _wire(obj, tree, endpoints)
         return {'FINISHED'}
 
 
 ICONS = {'NOISE': 'MOD_NOISE', 'RIDGES': 'RNDCURVE', 'WAVES': 'MOD_WAVE',
-         'FLAT': 'MESH_PLANE', 'IMAGE': 'IMAGE_DATA'}
+         'FLAT': 'MESH_PLANE', 'IMAGE': 'IMAGE_DATA',
+         'MAGIC': 'SHADERFX', 'VORONOI': 'TEXTURE', 'WAVE': 'MOD_OCEAN'}
 
 
 def _button(layout, action, icon, text='', **kw):
@@ -7568,6 +8227,8 @@ class TSG_MT_relief_add(bpy.types.Menu):
     bl_idname = 'TSG_MT_relief_add'
 
     def draw(self, context):
+        _button(self.layout, 'WARP', 'MOD_DISPLACE', 'Warped Noise')
+        self.layout.separator()
         for key, title, _ in core.SOURCES:
             _button(self.layout, 'ADD', ICONS[key], title).source = key
 
@@ -7595,6 +8256,132 @@ def _draw_image(layout, layer, key):
     elif image.colorspace_settings.name != 'Non-Color':
         layout.prop(image.colorspace_settings, 'name', text='Color Space')
         layout.label(text='Use Non-Color for heights and masks.', icon='INFO')
+
+
+def _texture_controls(col, layer, warped=False):
+    source = layer.source
+    if source in {'NOISE', 'VORONOI'}:
+        col.prop(layer, 'dimensions')
+    if source == 'NOISE':
+        col.prop(layer, 'fractal')
+        if layer.fractal == 'FBM':
+            col.prop(layer, 'normalize')
+    elif source == 'VORONOI':
+        col.prop(layer, 'feature')
+        metric = layer.dimensions != '1D' and layer.feature in {'F1', 'F2', 'SMOOTH_F1'}
+        if metric:
+            col.prop(layer, 'metric')
+            if layer.metric == 'MINKOWSKI':
+                col.prop(layer, 'exponent')
+        if layer.feature != 'N_SPHERE_RADIUS':
+            col.prop(layer, 'normalize')
+        if layer.feature == 'SMOOTH_F1':
+            col.prop(layer, 'smoothness')
+    elif source == 'WAVE':
+        col.prop(layer, 'wave_type')
+        if layer.wave_type == 'BANDS':
+            col.prop(layer, 'direction')
+        col.prop(layer, 'profile')
+        col.prop(layer, 'phase')
+    col.prop(layer, 'main_scale' if warped else 'scale')
+    col.prop(layer, 'seed')
+    if source == 'MAGIC':
+        col.prop(layer, 'depth')
+        col.prop(layer, 'magic_distortion')
+        return
+    if source == 'WAVE':
+        col.prop(layer, 'distortion')
+        if not layer.distortion:
+            return
+        col.prop(layer, 'detail_scale')
+    if source == 'VORONOI':
+        col.prop(layer, 'randomness')
+        if layer.feature == 'N_SPHERE_RADIUS':
+            return
+    col.prop(layer, 'detail')
+    col.prop(layer, 'roughness')
+    if source in {'NOISE', 'VORONOI'}:
+        col.prop(layer, 'lacunarity')
+    if source == 'NOISE':
+        if layer.fractal in {'RIDGED_MULTIFRACTAL', 'HYBRID_MULTIFRACTAL', 'HETERO_TERRAIN'}:
+            col.prop(layer, 'fractal_offset')
+        if layer.fractal in {'RIDGED_MULTIFRACTAL', 'HYBRID_MULTIFRACTAL'}:
+            col.prop(layer, 'gain')
+        col.prop(layer, 'distortion')
+
+
+def _transform(col, settings):
+    for key in ('offset_x', 'offset_y', 'rotation', 'scale_x', 'scale_y'):
+        col.prop(settings, key)
+
+
+def _draw_layer(body, layer, stack, mod):
+    col = body.column(align=True)
+    col.prop(layer, 'source')
+    procedural = layer.source in core.MODES
+    if procedural:
+        col.prop(layer, 'height_mode')
+    if procedural and layer.height_mode == 'SCALED':
+        col.prop(layer, 'height_multiplier')
+        col.prop(layer, 'height_offset')
+        box = body.box().column(align=True)
+        if stack.auto_height:
+            span = extent.span(mod)
+            box.prop(stack, 'auto_height', text=f'Auto Height  •  {span * .2:g} m')
+        else:
+            box.prop(stack, 'auto_height')
+            box.prop(stack, 'global_height')
+    else:
+        label = 'Height Multiplier' if procedural else 'Level' if layer.source == 'FLAT' else 'Height'
+        col.prop(layer, 'height', text=label)
+        if procedural:
+            col.prop(layer, 'midlevel')
+        col.prop(layer, 'bias')
+    if layer.source == 'FLAT':
+        return
+    if layer.source == 'IMAGE':
+        _draw_image(body, layer, 'elevation')
+        body.prop(layer, 'midlevel')
+        body.prop(layer, 'flip_y')
+    else:
+        warped = procedural and layer.use_warp
+        if procedural:
+            body.prop(layer, 'use_warp')
+        if warped:
+            body.prop(layer, 'warp_size')
+            body.label(text='Main Texture', icon=ICONS[layer.source])
+        _texture_controls(body.column(align=True), layer, warped)
+    head, transform = body.panel('tsg_relief_transform', default_closed=True)
+    head.label(text='Transform', icon='ORIENTATION_LOCAL')
+    if transform:
+        _transform(transform.column(align=True), layer)
+    if procedural and layer.use_warp:
+        for axis, title, sub in [('x', 'SubNoise 1 • X', layer.warp_x), ('y', 'SubNoise 2 • Y', layer.warp_y)]:
+            head, panel = body.panel('tsg_subnoise_' + axis, default_closed=True)
+            head.label(text=title, icon=ICONS[sub.source])
+            if panel:
+                col = panel.column(align=True)
+                col.prop(sub, 'source')
+                _texture_controls(col, sub)
+                _transform(panel.column(align=True), sub)
+
+
+def _modifiers(body, layer):
+    for toggle, props in (
+        ('remap', ('from_min', 'from_max', 'to_min', 'to_max')),
+        ('curve', ('power', 'curve_range')),
+        ('terrace', ('step_height', 'step_softness')),
+        ('blur', ('iterations',)),
+        ('flatten', ('flat_level', 'flat_x', 'flat_y', 'flat_radius', 'flat_fade')),
+        ('inflate', ('distance',)),
+    ):
+        body.prop(layer, toggle)
+        if getattr(layer, toggle):
+            col = body.box().column(align=True)
+            if toggle == 'remap' and layer.from_min == layer.from_max:
+                col.label(text='Choose two different input heights.', icon='ERROR')
+            for key in props:
+                col.prop(layer, key)
 
 
 def _mask_controls(layout, layer, obj):
@@ -7659,25 +8446,18 @@ def draw(layout, obj, mod, preview):
         if solo_index >= 0:
             _button(body, 'SOLO', 'SOLO_ON', 'End Solo • ' + stack.layers[solo_index].name,
                     depress=True).index = solo_index
-    col = body.column(align=True)
-    col.prop(layer, 'source')
-    col.prop(layer, 'blend')
-    col.prop(layer, 'opacity', slider=True)
-    col.prop(layer, 'height', text='Level' if layer.source == 'FLAT' else 'Height')
-    col.prop(layer, 'bias')
-    if layer.source == 'IMAGE':
-        _draw_image(body, layer, 'elevation')
-        body.prop(layer, 'midlevel')
-        body.prop(layer, 'flip_y')
-    elif layer.source != 'FLAT':
-        for k in ('scale', 'detail', 'roughness', 'seed'):
-            col.prop(layer, k)
-    if layer.source != 'FLAT':
-        head, transform = body.panel('tsg_relief_transform', default_closed=True)
-        head.label(text='Transform', icon='ORIENTATION_LOCAL')
-        if transform:
-            for k in ('offset_x', 'offset_y', 'rotation'):
-                transform.prop(layer, k)
+    body.prop(stack, 'tab', expand=True)
+    body.prop(layer, 'opacity', slider=True)
+    if stack.tab == 'LAYER':
+        _draw_layer(body, layer, stack, mod)
+    elif stack.tab == 'BLEND':
+        col = body.column(align=True)
+        col.prop(layer, 'blend')
+        col.prop(layer, 'mix_factor', slider=True)
+        if layer.blend in {'SMOOTH_MIN', 'SMOOTH_MAX'}:
+            col.prop(layer, 'rounding')
+    else:
+        _modifiers(body, layer)
     body.separator()
     active = preview == core.MASK_PREFIX + layer.uid
     row = body.row()
@@ -7689,13 +8469,16 @@ def draw(layout, obj, mod, preview):
     _button(row, 'SCATTER', 'GROUP_VERTEX', label, depress=bool(name))
     if name:
         _button(row, 'UNLINK', 'X')
-    head, masks = body.panel('tsg_relief_masks', default_closed=False)
-    head.label(text='Layer Masks', icon='MOD_MASK')
-    if masks:
-        _mask_controls(masks, layer, obj)
+    if stack.tab == 'BLEND':
+        head, masks = body.panel('tsg_relief_masks', default_closed=False)
+        head.label(text='Layer Masks', icon='MOD_MASK')
+        if masks:
+            _mask_controls(masks, layer, obj)
+    else:
+        body.prop_enum(stack, 'tab', 'BLEND', text='Blending & Layer Masks', icon='MOD_MASK')
 
 
-CLASSES = (TSG_PG_relief_layer, TSG_PG_relief_stack, TSG_OT_relief, TSG_MT_relief_add, TSG_UL_relief)
+CLASSES = (TSG_PG_subnoise, TSG_PG_relief_layer, TSG_PG_relief_stack, TSG_OT_relief, TSG_MT_relief_add, TSG_UL_relief)
 ```
 
 ## terrain_processes.py
@@ -8176,7 +8959,7 @@ class Planes:
 """Viewport panel directly exposes modifier inputs."""
 import bpy
 from . import adaptive_topology as topo
-from . import presets, dune_field, wet_shoreline, terrain_layers
+from . import presets, dune_field, wet_shoreline, terrain_layers, extent
 from . import vegetation, mesh_detail, custom_materials, operators, nodes_builder, landscape_masks, layer_materials, road_tools, outcrop, paint_tools, paint_masks, asset_scatter
 
 
@@ -8270,6 +9053,10 @@ class TSG_PT_panel(bpy.types.Panel):
             head.label(text=title)
             if box is None:
                 continue
+            if title == 'Shape' and mod.node_group.get('tsg_version', 0) >= 22:
+                extent.draw(box, obj)
+                if obj.tsg_extent.extend:
+                    names = names[4:]
             for name in names:
                 ident=ids.get(name)
                 if ident: box.prop(getattr(mod.properties.inputs,ident),'value',text=name)
