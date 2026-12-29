@@ -97,7 +97,9 @@ def attach(tree):
             elif target.label == axis + ' cell length' or parent.startswith(
                     ('Adaptive Terrain Topology', 'Slope Rounding')):
                 link(padded, port)
-            elif (target.get('tsg_relief_uid') or target.label in (axis + ' span', 'Normalize ' + axis)
+            # The base raster and its runoff cover the entire current grid.
+            # Leave their X/Y span divisors connected to the true Size inputs.
+            elif (target.get('tsg_relief_uid') or target.label == 'Normalize ' + axis
                   or (target.type == 'MATH' and target.operation == 'MULTIPLY'
                       and port == target.inputs[0] and not target.inputs[1].is_linked
                       and target.inputs[1].default_value == .5)
@@ -140,9 +142,54 @@ def attach(tree):
     link(clipped, crop.inputs['Position'])
     for port in mesh_targets:
         link(crop.outputs[0], port)
+    # The prebuilt template also handles the untouched base grid. Keep
+    # Blender's original corner UVs until the first anchored resize.
     for edge in list(grid.outputs['UV Map'].links):
         if edge.to_node.label == 'Terrain UV rotation':
-            link(uv.outputs[0], edge.to_socket)
+            mapping = node('GeometryNodeSwitch', 'Anchored mapping', 6)
+            mapping.input_type = 'VECTOR'
+            link(g[REFERENCE + 'X'], mapping.inputs['Switch'])
+            link(grid.outputs['UV Map'], mapping.inputs['False'])
+            link(uv.outputs[0], mapping.inputs['True'])
+            link(mapping.outputs[0], edge.to_socket)
+
+
+def _legacy_raster_links(tree):
+    """Only recognize the two stock links made by the old extent builder."""
+    for axis in 'XY':
+        anchor = tree.nodes.get(ANCHOR + axis)
+        if not anchor or anchor.type != 'SWITCH':
+            continue
+        source = anchor.inputs['False'].links
+        if not source or source[0].from_node.type != 'GROUP_INPUT' or source[0].from_socket.name != 'Size ' + axis:
+            continue
+        for edge in anchor.outputs[0].links:
+            node = edge.to_node
+            if (node.label == axis + ' span' and node.type == 'MATH'
+                    and node.operation == 'DIVIDE' and edge.to_socket == node.inputs[1]):
+                yield source[0].from_socket, edge.to_socket
+
+
+def needs_raster_fit(tree):
+    return next(_legacy_raster_links(tree), None) is not None
+
+
+def fit_raster(mod):
+    """Upgrade an existing landscape on explicit raster use, never on file load."""
+    original = mod.node_group
+    if not needs_raster_fit(original):
+        return
+    tree = original.copy() if original.users > 1 or original.library else original
+    try:
+        for size, divisor in list(_legacy_raster_links(tree)):
+            tree.links.new(size, divisor)
+        if tree != original:
+            mod.node_group = tree
+        mod.id_data.update_tag()
+    except Exception:
+        if tree != original and not tree.users:
+            bpy.data.node_groups.remove(tree)
+        raise
 
 
 def _inputs(mod):
@@ -225,6 +272,23 @@ def _reset_pitch(settings, inputs, axis):
     for prefix in ('pitch_', 'parity_', 'limited_'):
         if prefix + axis in settings:
             del settings[prefix + axis]
+
+
+def apply_grid(obj, mod, size, vertices):
+    """Start a new pattern at the preset size, even after extending the previous one."""
+    settings = obj.tsg_extent
+    if not settings.extend:
+        settings.extend = True
+    if not settings.auto_vertices:
+        settings.auto_vertices = True
+    inputs = _inputs(mod)
+    for axis in 'XY':
+        _reset_pitch(settings, inputs, axis)
+        if REFERENCE + axis in inputs:
+            inputs[REFERENCE + axis].value = 0.
+        inputs['Size ' + axis].value = size
+        inputs['Vertices ' + axis].value = vertices
+    obj.update_tag()
 
 
 def _vertices(settings, axis, value):

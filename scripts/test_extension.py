@@ -8,6 +8,35 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 
+# The grid and visible controls for each built-in terrain style, in panel order.
+STYLE_DEFAULTS = {
+    "MOUNTAINS": (40, 240, 15.49, 0, 1, .021, 5, .52, 2, 1.5, .65, .19, .35, 0, 1, .24, .2),
+    "HILLS": (40, 240, 6.5, 0, 1, .05, 2.57, .86, 1.52, .08, 0, 0, .35, 0, 1, .08, .2),
+    "ISLANDS": (40, 240, 12.95, 0, 1, .03, 5.9, .63, 1.73, 0, .4, 1, .64, 0, 0, .18, .98),
+    "MESAS": (40, 240, 7.31, 0, 1, .035, 3, .52, 1.91, 18.34, .25, 0, .29, .23, .49, 2, 1),
+    "ALPINE_SCREE": (90, 540, 37.22, -7.19, 3.15, .008, 15, .45, 2.08, 11.33, 1, .18, .35, 0, 1, 2, 0),
+    "OCHRE_BADLANDS": (60, 62, 18.38, 4.13, 34, .008, 13.52, .58, 1.73, 0, 1, .08, .35, .57, .65, .24, .2),
+    "BASALT_COAST": (90, 540, 31.11, 0, 18.66, .01, 4.3, 1, 2.08, 1.5, .71, .87, .8, 0, .84, .24, .2),
+}
+
+
+def check_style_defaults(addon, terrain):
+    preset = terrain["tsg_preset"]
+    mod = addon.operators.modifier(terrain)
+    size, count, *values = STYLE_DEFAULTS[preset]
+    shape = terrain.tsg_extent
+    assert shape.extend and shape.auto_vertices
+    assert (shape.size_x, shape.size_y, shape.vertices_x, shape.vertices_y) == (size, size, count, count)
+    assert addon.extent.span(mod) == size
+    keys = ("Height", "Offset", "Seed", "Scale", "Detail", "Roughness", "Lacunarity", "Warp",
+            "Ridges", "Island", "Coast Irregularity", "Terraces", "Terrace Step", "Erosion Detail", "Smooth")
+    expected = dict(zip(keys, values, strict=True))
+    expected.update({"Wind Direction": 0., "Clamp Min": -12., "Clamp Max": 15.})
+    for key, value in expected.items():
+        actual = addon.operators.socket(mod, key).value
+        assert abs(actual - value) < 2e-6, (preset, key, actual, value)
+
+
 def test_terrain(bpy, addon):
     if bpy.app.version[:2] != (5, 3):
         raise RuntimeError(f"Unexpected Blender version {bpy.app.version}")
@@ -16,34 +45,35 @@ def test_terrain(bpy, addon):
     modifier = addon.operators.modifier(terrain)
     assert modifier.node_group["tsg_generator"]
     assert terrain["tsg_preset"] == "MOUNTAINS"
-    shape = terrain.tsg_extent
-    assert shape.extend and shape.auto_vertices
-    assert (shape.size_x, shape.size_y, shape.vertices_x, shape.vertices_y) == (40., 40., 240, 240)
-    expected = {
-        "Height": 7., "Offset": 0., "Seed": 1., "Scale": .021, "Detail": 5.,
-        "Roughness": .52, "Lacunarity": 2., "Warp": 1.5, "Wind Direction": 0.,
-        "Ridges": .65, "Island": .19, "Coast Irregularity": .35, "Terraces": 0.,
-        "Terrace Step": 1., "Erosion Detail": .24, "Smooth": .2,
-        "Clamp Min": -12., "Clamp Max": 15.,
-    }
-    for key, value in expected.items():
-        assert abs(addon.operators.socket(modifier, key).value - value) < 1e-6, key
+    check_style_defaults(addon, terrain)
     print("Generate Terrain defaults passed", flush=True)
-    for axis in "XY":
-        addon.operators.set_input(modifier, "Vertices " + axis, 48)
-
+    shape = terrain.tsg_extent
+    shape.extend = shape.auto_vertices = False
+    shape.size_x, shape.size_y = 32., 56.
+    ops = addon.operators
     options = bpy.ops.object.tsg_preset.get_rna_type().properties["choice"].enum_items
-    assert "DUNE_FIELD" in options
+    assert set(options.keys()) == set(STYLE_DEFAULTS) | {"DUNE_FIELD"}
     for option in options:
+        # Keep transient erosion evaluations small while switching presets.
+        ops.set_input(modifier, addon.performance.VIEW, 20)
         assert bpy.ops.object.tsg_preset(choice=option.identifier) == {"FINISHED"}
         assert terrain["tsg_preset"] == option.identifier
+        if option.identifier in STYLE_DEFAULTS:
+            check_style_defaults(addon, terrain)
+        shape.vertices_x = shape.vertices_y = 48
+        ops.set_input(modifier, addon.performance.VIEW, 100)
         # Find a water level that intersects land even for high, dry presets.
-        ops = addon.operators
         ops.set_input(modifier, "Show Water", False)
         terrain.update_tag()
         mesh = terrain.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
         heights = [vertex.co.z for vertex in mesh.vertices]
         assert len(mesh.polygons) and max(heights) > min(heights), option.name
+        if option.identifier == "ISLANDS":
+            ops.set_input(modifier, "Terraces", 1.)
+            terrain.update_tag()
+            mesh = terrain.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+            assert heights == [vertex.co.z for vertex in mesh.vertices]
+            ops.set_input(modifier, "Terraces", 0.)
         assert not ops.socket(modifier, "Enable Wet Shoreline").value
         ops.set_input(modifier, "Water Level", (min(heights) + max(heights)) / 2)
         ops.set_input(modifier, "Show Water", True)
@@ -70,7 +100,9 @@ def test_shore_upgrade(bpy, addon):
     builder = ops.nodes_builder
     omitted = {s[0] for s in ops.dune_field.SOCKETS + ops.wet_shoreline.SOCKETS}
     legacy = [s for s in builder.SOCKETS if s[0] not in omitted]
-    with (patch.object(builder, "SOCKETS", legacy),
+    from terrain_styles_53 import template
+    with (patch.object(template, "create", builder.create_group),
+          patch.object(builder, "SOCKETS", legacy),
           patch.object(ops.dune_field, "select_shape", lambda tree, inputs, shape: shape),
           patch.object(ops.wet_shoreline, "attach", return_value=None)):
         assert bpy.ops.mesh.tsg_generate() == {"FINISHED"}
@@ -168,6 +200,14 @@ def test_wet_shoreline(bpy, addon):
     print("Wet Shoreline controls, water footprint, dry fallback and material layers passed", flush=True)
 
 
+def restore_dune_grid(ops, mod):
+    """Compare layers and dunes at the same scale as the original test field."""
+    for axis in "XY":
+        ops.set_input(mod, "Size " + axis, 200.)
+        ops.set_input(mod, "Vertices " + axis, 64)
+    mod.id_data.update_tag()
+
+
 def test_dunes(bpy, addon):
     ops = addon.operators
     assert bpy.ops.mesh.tsg_generate(dunes=True) == {"FINISHED"}
@@ -195,6 +235,7 @@ def test_dunes(bpy, addon):
     assert heights() != rippled
     assert bpy.ops.object.tsg_preset(choice="HILLS") == {"FINISHED"}
     assert not ops.socket(mod, "Use Dune Field").value
+    restore_dune_grid(ops, mod)
     assert bpy.ops.object.tsg_preset(choice="DUNE_FIELD") == {"FINISHED"}
     assert heights() == base
     print("Dune Field controls, terrain attributes and preset switching passed", flush=True)
@@ -391,6 +432,9 @@ def test_terrain_layers(bpy, addon):
     assert len(stack.layers) == 3 and heights() != base
     assert bpy.ops.object.tsg_preset(choice="ISLANDS") == {"FINISHED"}
     assert len(stack.layers) == 3
+    check_style_defaults(addon, terrain)
+    # The example plateau and ridges were authored for a 200 m field.
+    restore_dune_grid(ops, mod)
     ops.set_input(mod, "Enable Wet Shoreline", True)
     check_wet_bank(bpy, terrain)
     print("Terrain layer blends, masks, order, solo, restoration and wet shoreline passed", flush=True)
@@ -469,6 +513,126 @@ def test_layer_scatter(bpy, addon):
     print("Live Geo-Scatter layer masks, duplicates, mesh weights and cleanup passed", flush=True)
 
 
+def test_material_scatter(bpy, addon):
+    """Match the selected material preview on land and keep water at zero."""
+    import numpy as np
+    from terrain_styles_53 import custom_materials as cm, material_scatter
+
+    assert bpy.ops.mesh.tsg_generate() == {"FINISHED"}
+    obj = bpy.context.object
+    ops = addon.operators
+    mod = ops.modifier(obj)
+    state = obj.tsg_landscape
+    obj.tsg_extent.vertices_x = obj.tsg_extent.vertices_y = 48
+    ops.set_input(mod, ops.adaptive_topology.ON, False)
+    for name, value in (("Show Water", True), ("Water Level", 2.45), ("Lowland Ceiling", 4.),
+                        ("Rock Slope Start", .1), ("Rock Slope Fade", .12)):
+        ops.set_input(mod, name, value)
+    state.fill_ground = False
+    state.lowground_height = 3.
+    state.lowground_fade = 1.
+    source = bpy.data.materials.new("Granite")
+    reserved = obj.vertex_groups.new(name="GeoScatter_Mat_Rock_Granite").name
+
+    def apply(zone, action, **kw):
+        assert bpy.ops.object.tsg_custom_layer(zone=zone, action=action, **kw) == {"FINISHED"}
+
+    def weights(name):
+        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        attr = mesh.attributes[name]
+        assert attr.domain == "POINT" and attr.data_type == "FLOAT"
+        values = np.array([v.value for v in attr.data])
+        assert len(values) == 48 * 48 + 4 and not values[:4].any()
+        return values
+
+    names = {}
+    for zone in (*cm.ZONES, "global"):
+        apply(zone, "ADD")
+        layer = cm.stack_for(state, zone).layers[0]
+        layer.material = source
+        layer.mask_mode = "FULL"
+        layer.strength = .6
+        apply(zone, "SCATTER")
+        name = names[zone] = layer.scatter_group
+        assert obj.vertex_groups.active.name == name and name != reserved
+        values = weights(name)
+        assert 0. < max(values) <= .600001 and min(values) >= 0.
+        if zone == "global":
+            np.testing.assert_allclose(values[4:], .6)
+        elif zone != "lowground":
+            np.testing.assert_allclose(values, .6 * weights(cm.ZONE_MASK[zone]), atol=1e-6)
+    assert len(set(names.values())) == 6
+    assert bpy.ops.object.tsg_apply_layers() == {"FINISHED"}
+    state.lowground_height = -50.
+    assert not weights(names["lowground"]).any()
+    state.fill_ground = True
+    np.testing.assert_allclose(weights(names["low"])[4:], .6)
+
+    rock = state.rock_stack
+    name = names["rock"]
+    region = weights(cm.ZONE_MASK["rock"])
+    apply("rock", "PREVIEW")
+    count = len(obj.vertex_groups), len(mod.node_group.nodes)
+    apply("rock", "SCATTER")
+    assert state.preview_mask and count == (len(obj.vertex_groups), len(mod.node_group.nodes))
+    apply("rock", "PREVIEW")
+    rock.layers[0].combine = "MULTIPLY"
+    rock.layers[0].terrain_mask = cm.ZONE_MASK["rock"]
+    np.testing.assert_allclose(weights(name), .6 * region, atol=1e-6)
+    rock.layers[0].enabled = False
+    assert not weights(name).any()
+    rock.layers[0].enabled = True
+    state.fill_rock = True
+    np.testing.assert_allclose(weights(name), region, atol=1e-6)
+    state.fill_rock = False
+    apply("rock", "COPY")
+    assert not rock.layers[1].scatter_group
+    apply("rock", "SCATTER", index=1)
+    other = rock.layers[1].scatter_group
+    assert other != name
+    apply("rock", "SOLO")
+    assert not weights(name).any()
+    np.testing.assert_allclose(weights(other), region, atol=1e-6)
+    apply("rock", "SOLO")
+    apply("rock", "UP")
+    assert rock.layers[0].scatter_group == other
+    apply("rock", "UNLINK")
+    assert other not in obj.vertex_groups and len(rock.layers) == 2
+    apply("rock", "REMOVE")
+
+    layer = state.layers[0]
+    name = names["global"]
+    layer.strength = 1.
+    layer.easing = "LINEAR"
+    layer.mask_min, layer.mask_max = 0., 5.
+    layer.noise_amount = layer.falloff = 0.
+    layer.mask_mode = "HEIGHT"
+    np.testing.assert_allclose(weights(name), np.clip(weights("tsg_height") / 5., 0., 1.), atol=1e-6)
+    layer.mask_mode = "ATTRIBUTE"
+    layer.mask_max = 1.
+    layer.mask_name = cm.ZONE_MASK["high"]
+    np.testing.assert_allclose(weights(name), weights(names["high"]) / .6, atol=1e-6)
+    layer.invert = True
+    np.testing.assert_allclose(weights(name)[4:], 1. - weights(layer.mask_name)[4:], atol=1e-6)
+    apply("global", "DEFAULT_MASK")
+    original = weights(name)
+    layer.noise_seed += 1
+    current = weights(name)
+    assert not np.array_equal(original, current)
+    assert bpy.ops.object.tsg_apply_layers() == {"FINISHED"}
+    copy = addon.mesh_detail.convert(bpy.context, obj, "MESH", 0, False)
+    group = copy.vertex_groups[name]
+    stored = [next((g.weight for g in v.groups if g.group == group.index), 0.) for v in copy.data.vertices]
+    np.testing.assert_allclose(stored, current, atol=1 / 2048 + 1e-6)
+    bpy.context.view_layer.objects.active = obj
+    for zone, name in names.items():
+        apply(zone, "REMOVE")
+        assert name not in obj.vertex_groups
+    assert reserved in obj.vertex_groups
+    assert not any(node.get(material_scatter.KEY) for node in mod.node_group.nodes)
+    print("Custom material masks, region controls, Solo, copies, mesh weights and cleanup passed", flush=True)
+
+
 def test_extend_terrain(bpy, addon):
     """The Shape controls extend the field on a fixed, centered lattice."""
     assert bpy.ops.mesh.tsg_generate() == {"FINISHED"}
@@ -520,7 +684,13 @@ def test_extend_terrain(bpy, addon):
     shape.size_x, shape.size_y = sx, sy
     check_center(snapshot(), expanded)
     assert bpy.ops.object.tsg_relief(action="REMOVE") == {"FINISHED"}
+    shape.size_x, shape.size_y = 80., 70.
     assert bpy.ops.object.tsg_preset(choice="ISLANDS") == {"FINISHED"}
+    check_style_defaults(addon, obj)
+    shape.size_x = sx * 1.5
+    assert (shape.vertices_x, shape.vertices_y) == (360, 240)
+    shape.size_x = sx
+    shape.vertices_x, shape.vertices_y = 40, 41
     original = snapshot()
     shape.size_x, shape.size_y = sx * 1.5, sy * 1.5
     # Smoothing and normals gain new neighbors at the old boundary.
@@ -536,6 +706,223 @@ def test_extend_terrain(bpy, addon):
     assert addon.extent.span(mod) == min(shape.size_x, shape.size_y)
     assert addon.extent._grid(10000., .1, 0) == (ops.dune_field.MAX_RESOLUTION, 0., True)
     print("Centered extension, new layers, odd/even spacing, islands and water passed", flush=True)
+
+
+def test_performance(bpy, addon):
+    """The preview is temporary. Real render depsgraphs and exports ignore it."""
+    from terrain_styles_53 import preview, performance, template
+    ops = addon.operators
+    with patch.object(template, "build", side_effect=AssertionError("Template missing or stale")):
+        assert bpy.ops.mesh.tsg_generate() == {"FINISHED"}
+    obj = bpy.context.object
+    mod = ops.modifier(obj)
+    assert preview.supported(mod)
+    assert mod.node_group.users == 1
+    shape = obj.tsg_extent
+    shape.vertices_x, shape.vertices_y = 64, 48
+    ops.set_input(mod, ops.adaptive_topology.ON, False)
+    ops.set_input(mod, performance.VIEW, 50)
+    ops.set_input(mod, performance.RENDER, 150)
+
+    def vertices():
+        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        return [v.co[:] for v in mesh.vertices]
+
+    baseline = vertices()
+    initial_height = ops.socket(mod, "Height").value
+    assert len(baseline) == 32 * 24
+    assert (shape.vertices_x, shape.vertices_y) == (64, 48)
+    preview.reset()
+    with (patch.object(preview, "_interactive", return_value=True),
+          patch.object(preview, "monotonic", return_value=10.) as clock):
+        obj.update_tag()
+        assert vertices() == baseline
+        ops.set_input(mod, "Height", 6.)
+        obj.update_tag()
+        assert len(vertices()) == 16 * 12
+        clock.return_value = 10.4
+        ops.set_input(mod, "Height", initial_height)
+        obj.update_tag()
+        assert len(vertices()) == 16 * 12
+        clock.return_value = 10.6
+        assert preview._restore() > 0
+        clock.return_value = 11.
+        assert preview._restore() is None
+        assert vertices() == baseline
+        obj.tsg_performance.auto = False
+        ops.set_input(mod, "Seed", 2.)
+        obj.update_tag()
+        assert len(vertices()) == 32 * 24
+        obj.tsg_performance.auto = True
+        preview.touch(obj)
+        assert len(vertices()) == 16 * 12
+
+    received = []
+
+    class TestEngine(bpy.types.RenderEngine):
+        bl_idname = "TSG_TEST_RESOLUTION"
+        bl_label = "Test render grid"
+
+        def render(self, depsgraph):
+            received.append((depsgraph.mode, len(obj.evaluated_get(depsgraph).data.vertices)))
+            self.end_result(self.begin_result(0, 0, 4, 4))
+
+    render = bpy.context.scene.render
+    old = render.engine, render.resolution_x, render.resolution_y, render.resolution_percentage
+    bpy.utils.register_class(TestEngine)
+    try:
+        render.engine = TestEngine.bl_idname
+        render.resolution_x = render.resolution_y = 4
+        render.resolution_percentage = 100
+        assert bpy.ops.render.render() == {"FINISHED"}
+        assert received == [("RENDER", 96 * 72)], received
+    finally:
+        render.engine, render.resolution_x, render.resolution_y, render.resolution_percentage = old
+        bpy.utils.unregister_class(TestEngine)
+    assert bpy.ops.object.tsg_bake_copy() == {"FINISHED"}
+    assert len(bpy.context.object.data.vertices) == 96 * 72
+    assert len(vertices()) == 32 * 24
+    assert ops.socket(mod, performance.VIEW).value == 50
+    assert ops.socket(mod, performance.EDIT).value == 100
+    print("Template, timed preview, independent render and mesh output passed", flush=True)
+
+
+def test_terrain_presets(bpy, addon):
+    from terrain_styles_53 import terrain_presets as library, performance
+    ops = addon.operators
+    assert bpy.ops.mesh.tsg_generate() == {"FINISHED"}
+    obj = bpy.context.object
+    mod = ops.modifier(obj)
+    obj.tsg_extent.vertices_x = obj.tsg_extent.vertices_y = 48
+    obj.tsg_extent.size_x = 60.
+    ops.set_input(mod, "Show Water", True)
+    ops.set_input(mod, "Enable Wet Shoreline", True)
+    ops.set_input(mod, performance.VIEW, 75)
+    ops.set_input(mod, performance.RENDER, 125)
+    assert bpy.ops.object.tsg_relief(action="WARP") == {"FINISHED"}
+    obj.tsg_relief.layers[0].warp_y.seed = 7
+    assert bpy.ops.object.tsg_relief(action="SCATTER") == {"FINISHED"}
+    group = obj.tsg_relief.layers[0].scatter_group
+    curve = bpy.data.objects.new("Test road", bpy.data.curves.new("Guide", "CURVE"))
+    bpy.context.collection.objects.link(curve)
+    curve.location.x = 2.
+    ops.set_input(mod, "Road Curve", curve)
+    obj.update_tag()
+
+    def coords(terrain):
+        return [v.co[:] for v in terrain.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices]
+
+    original = coords(obj)
+    name = "Rocky coast"
+    preset = bpy.ops.object.tsg_terrain_preset
+    assert preset(action="SAVE", title=name) == {"FINISHED"}
+    assert name in library.names()
+    path = library.file_for(name)
+    try:
+        library.save(obj, path)
+        raise AssertionError("Overwrote an existing terrain without permission")
+    except ValueError:
+        pass
+    bpy.context.view_layer.objects.active = None
+    bpy.context.scene.cursor.location = (15, 2, 0)
+    assert preset(action="LOAD") == {"FINISHED"}
+    copy = bpy.context.object
+    mod2 = ops.modifier(copy)
+    assert copy != obj and mod2.node_group != mod.node_group
+    assert copy.location[:] == (15., 2., 0.)
+    assert ops.socket(mod2, "Road Curve").value != curve
+    assert ops.socket(mod2, "Road Curve").value.location.x == 17.
+    assert copy.tsg_relief.layers[0].warp_y.seed == 7
+    assert group in copy.vertex_groups
+    assert ops.socket(mod2, "Enable Wet Shoreline").value
+    assert ops.socket(mod2, performance.RENDER).value == 125
+    assert ops.socket(mod2, performance.VIEW).value == 75
+    assert coords(copy) == original
+    copy.tsg_relief.layers[0].warp_y.seed = 1
+    assert coords(copy) != original and coords(obj) == original
+    assert preset(action="REPLACE") == {"FINISHED"}
+    assert preset(action="ARCHIVE") == {"FINISHED"}
+    assert name not in library.names()
+    print("Terrain preset round trip, independent guides, layers, masks and archive passed", flush=True)
+
+
+def test_extended_heightmap(bpy, addon):
+    """The base image covers the whole landscape even when the noise stays anchored."""
+    import numpy as np
+    from terrain_styles_53 import performance
+
+    assert bpy.ops.mesh.tsg_generate() == {"FINISHED"}
+    obj = bpy.context.object
+    ops = addon.operators
+    mod = ops.modifier(obj)
+    shape = obj.tsg_extent
+    ops.set_input(mod, ops.adaptive_topology.ON, False)
+    shape.vertices_x, shape.vertices_y = 33, 25
+    shape.size_x = shape.size_y = 200.
+    obj.tsg_heightmap.resolution = "256"
+    obj.tsg_heightmap.erosion_depth = .3
+
+    def read():
+        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        xyz = np.empty(len(mesh.vertices) * 3, np.float32)
+        mesh.vertices.foreach_get("co", xyz)
+        flow = np.empty(len(mesh.vertices), np.float32)
+        mesh.attributes["tsg_flow"].data.foreach_get("value", flow)
+        return xyz.reshape(-1, 3), flow
+
+    noise, _ = read()
+    assert bpy.ops.object.tsg_generate_heightmap() == {"FINISHED"}
+    for size_y, percent in ((200., 100), (120., 50)):
+        shape.size_y = size_y
+        ops.set_input(mod, performance.VIEW, percent)
+        obj.update_tag()
+        assert addon.extent.span(mod) == 40.
+        xyz, runoff = read()
+        # Check both axes independently against the packed images at actual
+        # vertex positions. Raster pixel centers are half a texel from the edge.
+        def sample(key):
+            image = ops.socket(mod, key).value
+            w, h = image.size
+            data = np.empty(w * h * 4, np.float32)
+            image.pixels.foreach_get(data)
+            red = data.reshape(h, w, 4)[:, :, 0]
+            x = np.clip((xyz[:, 0] / shape.size_x + .5) * w - .5, 0, w - 1)
+            y = np.clip((xyz[:, 1] / shape.size_y + .5) * h - .5, 0, h - 1)
+            i, j = x.astype(int), y.astype(int)
+            a, b = np.minimum(i + 1, w - 1), np.minimum(j + 1, h - 1)
+            u, v = x - i, y - j
+            return ((1 - v) * ((1 - u) * red[j, i] + u * red[j, a])
+                    + v * ((1 - u) * red[b, i] + u * red[b, a]))
+
+        elevation = sample("Heightmap Image") - ops.socket(mod, "Heightmap Midlevel").value
+        elevation *= ops.socket(mod, "Heightmap Relief").value
+        np.testing.assert_allclose(xyz[:, 2], elevation, atol=2e-5)
+        np.testing.assert_allclose(runoff, sample("Runoff Image"), atol=2e-5)
+        assert np.ptp(xyz[(xyz[:, 0] > 30) & (xyz[:, 1] > 30), 2]) > .1
+    shape.size_y = 200.
+    ops.set_input(mod, performance.VIEW, 100)
+    ops.set_input(mod, "Heightmap Strength", 0.)
+    obj.update_tag()
+    np.testing.assert_array_equal(read()[0], noise)
+    # Reproduce 2.33.0 wiring and repair only the selected object.
+    ops.set_input(mod, "Heightmap Strength", 1.)
+    obj.update_tag()
+    correct, _ = read()
+    image = ops.socket(mod, "Heightmap Image").value
+    tree = mod.node_group
+    for axis in "XY":
+        anchor = tree.nodes[addon.extent.ANCHOR + axis]
+        span = next(node for node in tree.nodes if node.label == axis + " span")
+        tree.links.new(anchor.outputs[0], span.inputs[1])
+    other = obj.copy()
+    bpy.context.collection.objects.link(other)
+    assert bpy.ops.object.tsg_fit_heightmap() == {"FINISHED"}
+    assert not bpy.ops.object.tsg_fit_heightmap.poll()
+    assert ops.modifier(other).node_group == tree
+    assert addon.extent.needs_raster_fit(tree)
+    assert ops.socket(mod, "Heightmap Image").value == image
+    np.testing.assert_array_equal(read()[0], correct)
+    print("Extended heightmaps, runoff, preview, noise and legacy repair passed", flush=True)
 
 
 def check(archive, directory):
@@ -558,8 +945,12 @@ def check(archive, directory):
         test_warped_layer(bpy, addon)
         test_terrain_layers(bpy, addon)
         test_layer_scatter(bpy, addon)
+        test_material_scatter(bpy, addon)
         test_shore_upgrade(bpy, addon)
         test_extend_terrain(bpy, addon)
+        test_performance(bpy, addon)
+        test_terrain_presets(bpy, addon)
+        test_extended_heightmap(bpy, addon)
     finally:
         addon.unregister()
 

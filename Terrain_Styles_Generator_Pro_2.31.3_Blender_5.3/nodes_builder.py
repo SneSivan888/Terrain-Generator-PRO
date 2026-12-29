@@ -17,7 +17,7 @@ SOCKETS = [
  ('Offset','NodeSocketFloat',0.,-1000.,1000.), ('Ridges','NodeSocketFloat',.65,0.,1.),
  ('Style Intensity','NodeSocketFloat',.65,0.,1.), ('Island','NodeSocketFloat',presets.MOUNTAINS['Island'],0.,1.),
  ('Coast Irregularity','NodeSocketFloat',.35,0.,1.),
- ('Terraces','NodeSocketFloat',0.,0.,1.), ('Terrace Step','NodeSocketFloat',1.,.05,100.),
+ ('Terraces','NodeSocketFloat',0.,0.,1.), ('Terrace Step','NodeSocketFloat',1.,0.,100.),
  ('Erosion Detail','NodeSocketFloat',.24,0.,2.), ('Smooth','NodeSocketFloat',.2,0.,1.),
  ('Clamp Min','NodeSocketFloat',-12.,-10000.,10000.), ('Clamp Max','NodeSocketFloat',15.,-10000.,10000.),
  ('Style Index','NodeSocketInt',0,0,2), ('Material','NodeSocketMaterial',None,None,None),
@@ -250,8 +250,13 @@ def create_group() -> bpy.types.NodeTree:
     uneven=math('ADD',radius,math('MULTIPLY',centered,inp.outputs['Coast Irregularity'],x=0,y=-1600),x=100,y=-1600)
     link(uneven,fall.inputs['Value']); fall.inputs['From Min'].default_value=.2; fall.inputs['From Max'].default_value=1.; fall.inputs['To Min'].default_value=1.; fall.inputs['To Max'].default_value=0.
     island=mix(1.,fall.outputs['Result'],inp.outputs['Island'],400,-1400); h=math('MULTIPLY',h,island,x=600,y=350)
-    step=inp.outputs['Terrace Step']; terr=math('MULTIPLY',math('FLOOR',math('DIVIDE',h,step,x=600,y=100),x=800,y=100),step,x=1000,y=100)
-    h=mix(h,terr,inp.outputs['Terraces'],900,350)
+    # A zero step disables terraces, even if the strength is raised later.
+    raw_step=inp.outputs['Terrace Step']
+    step=math('MAXIMUM',raw_step,.0001,x=400,y=100)
+    enabled=math('GREATER_THAN',raw_step,0.,x=400,y=-100)
+    strength=math('MULTIPLY',inp.outputs['Terraces'],enabled,x=600,y=-100)
+    terr=math('MULTIPLY',math('FLOOR',math('DIVIDE',h,step,x=600,y=100),x=800,y=100),step,x=1000,y=100)
+    h=mix(h,terr,strength,900,350)
     h=math('ADD',h,inp.outputs['Offset'],x=1100,y=350)
     h=math('MINIMUM',math('MAXIMUM',h,inp.outputs['Clamp Min'],x=1250,y=350),inp.outputs['Clamp Max'],x=1400,y=350)
     blur=node('GeometryNodeBlurAttribute','Smooth main height',1450,-100); blur.data_type='FLOAT'; blur.inputs['Iterations'].default_value=4

@@ -2,7 +2,7 @@
 """Non-destructive user material layers, expressed entirely as native shaders.
 
 Source graphs are snapshots: Apply Materials imports edited sources again.
-Layer controls edit existing sockets, never rebuild terrain or scatter data.
+Linked Geo-Scatter masks use the same controls on the generated terrain.
 """
 
 import math
@@ -413,10 +413,15 @@ def _mask_graph(tree, index, local_position):
     channels = _node(tree, 'ShaderNodeSeparateColor', 'mask_rgb', index)
     tree.links.new(image.outputs['Color'], channels.inputs[0])
     terrain = _node(tree, 'ShaderNodeAttribute', 'terrain_mask', index)
-    combine = _math(tree, 'MULTIPLY', 'combine_masks', index, None, terrain.outputs['Fac'])
-    combine.use_clamp = True
     attr = _node(tree, 'ShaderNodeAttribute', 'mask_attribute', index)
     attr.attribute_type = 'GEOMETRY'
+    return mask_curve(tree, index, local_position, terrain.outputs['Fac'])
+
+
+def mask_curve(tree, index, local_position, terrain):
+    """Common nodes for the shader preview and the vertex field."""
+    combine = _math(tree, 'MULTIPLY', 'combine_masks', index, None, terrain)
+    combine.use_clamp = True
     separate = _node(tree, 'ShaderNodeSeparateXYZ', 'mask_position', index)
     tree.links.new(local_position, separate.inputs[0])
     noise = _node(tree, 'ShaderNodeTexNoise', 'mask_noise', index)
@@ -433,8 +438,6 @@ def _mask_graph(tree, index, local_position):
     invert = _math(tree, 'SUBTRACT', 'mask_invert', index, 1., mapping.outputs['Result'])
     factor = _math(tree, 'MULTIPLY', 'layer_factor', index, mapping.outputs['Result'], 1.)
     factor.use_clamp = True
-    # Source sockets are retained as tags through their nodes; no external mesh
-    # attributes are written or mirrored by the material system.
     return factor.outputs[0]
 
 
@@ -502,6 +505,12 @@ def fit_lowground(context, obj):
 # pre-displacement grid avoids a feedback loop between height and relief.
 def lowground_graph(tree):
     def attr(name, y):
+        if tree.type == 'GEOMETRY':
+            node = _node(tree, 'GeometryNodeInputNamedAttribute', 'lg_' + name, label=name)
+            node.data_type = 'FLOAT'
+            node.inputs['Name'].default_value = name
+            node.location = (-3000, y)
+            return node.outputs['Attribute']
         node = _node(tree, 'ShaderNodeAttribute', 'lg_' + name, label=name)
         node.attribute_name = name
         node.location = (-3000, y)
@@ -688,6 +697,70 @@ def _roles(tree, index):
     return {node.get('tsg_custom_role'): node for node in tree.nodes if node.get('tsg_custom_layer_index') == index}
 
 
+def _connect(tree, port, value):
+    if value is None:
+        for link in list(port.links):
+            tree.links.remove(link)
+        port.default_value = 1.
+    elif not port.is_linked or port.links[0].from_socket != value:
+        tree.links.new(value, port)
+
+
+def configure_mask(tree, nodes, layer, settings, zone, region, rock_base, signal, *, underlay=True):
+    """Match Preview Mask, including Solo, base layers and regional exclusions."""
+    mode = layer.mask_mode
+    noise = nodes['mask_noise']
+    if zone != 'global' or layer.get('tsg_noise_4d'):
+        noise.noise_dimensions = '4D'
+        noise.inputs['W'].default_value = layer.noise_seed * .731
+    nodes['mask_noise'].inputs['Scale'].default_value = layer.noise_scale
+    nodes['mask_noise'].inputs['Detail'].default_value = layer.noise_detail
+    nodes['noise_amount'].inputs[1].default_value = 0. if mode == 'FULL' else layer.noise_amount
+    _connect(tree, nodes['mask_primary'].inputs[0], signal)
+    mapping = nodes['mask_range']
+    lower = min(layer.mask_min, layer.mask_max)
+    upper = max(layer.mask_min, layer.mask_max)
+    # A nonzero minimum interval avoids NaNs for equal endpoints. Falloff
+    # is a radius around the chosen threshold interval in mask units.
+    lower -= layer.falloff if mode in {'HEIGHT', 'SLOPE', 'NOISE'} else 0.
+    upper += layer.falloff if mode in {'HEIGHT', 'SLOPE', 'NOISE'} else 0.
+    mapping.inputs['From Min'].default_value = 0. if mode == 'FULL' else lower
+    mapping.inputs['From Max'].default_value = 1. if mode == 'FULL' else max(lower + 1e-6, upper)
+    if mode == 'DISTANCE':
+        mapping.inputs['From Min'].default_value = layer.radius
+        mapping.inputs['From Max'].default_value = layer.radius + max(.0001, layer.fade)
+    mapping.interpolation_type = layer.easing
+    inverted = (mode == 'DISTANCE') != (layer.invert and mode != 'FULL')
+    mask = nodes['mask_invert'].outputs[0] if inverted else mapping.outputs['Result']
+    # A regional stack already multiplies by its geometry mask at its output.
+    stack = stack_for(settings, zone)
+    solo = stack.solo_uid if zone != 'global' else ''
+    isolated = bool(solo and solo == layer.uid)
+    same_region = layer.combine == 'MULTIPLY' and layer.terrain_mask == region
+    if 'ground_factor' in nodes:
+        full_soil = mode == 'FULL' and (layer.combine == 'NONE' or same_region)
+        nodes['ground_factor'].inputs[1].default_value = float(underlay and settings.fill_ground and (full_soil or isolated))
+    if layer.combine != 'NONE' and not same_region and 'combine_masks' in nodes:
+        combine = nodes['combine_masks']
+        if combine.operation != layer.combine:
+            combine.operation = layer.combine
+        _connect(tree, combine.inputs[0], mask)
+        mask = combine.outputs[0]
+    ready = ((mode != 'DISTANCE' or layer.center is not None) and
+             (mode != 'IMAGE' or layer.mask_image is not None))
+    factor = nodes['layer_factor']
+    # Fill inside the existing regional mix only, including its displacement.
+    foundation = zone == 'rock' and not solo and layer.uid == rock_base
+    _connect(tree, factor.inputs[0], None if isolated or foundation else mask)
+    mixing = bool(layer.material) and (zone == 'global' or stack.enabled)
+    if solo:
+        factor.inputs[1].default_value = float(mixing and isolated)
+    elif foundation:
+        factor.inputs[1].default_value = float(mixing)
+    else:
+        factor.inputs[1].default_value = layer.strength if mixing and layer.enabled and ready else 0.
+
+
 def _update_nodes(obj, material):
     settings = obj.tsg_landscape
     tree = material.node_tree
@@ -726,18 +799,8 @@ def _update_nodes(obj, material):
         if _ANGLE in source.inputs:
             source.inputs[_ANGLE].default_value = layer.rotation
             nodes['height_rotation'].inputs['Angle'].default_value = layer.rotation
-        noise = nodes['mask_noise']
-        if zone != 'global' or layer.get('tsg_noise_4d'):
-            noise.noise_dimensions = '4D'
-            noise.inputs['W'].default_value = layer.noise_seed * .731
         _update_relief(tree, nodes, source, layer)
-        nodes['mask_noise'].inputs['Scale'].default_value = layer.noise_scale
-        nodes['mask_noise'].inputs['Detail'].default_value = layer.noise_detail
-        nodes['noise_amount'].inputs[1].default_value = layer.noise_amount
         nodes['mask_attribute'].attribute_name = layer.mask_name
-        primary = nodes['mask_primary'].inputs[0]
-        for link in list(primary.links):
-            tree.links.remove(link)
         mode = layer.mask_mode
         if 'mask_coords' in nodes:
             nodes['mask_coords'].object = layer.center if mode == 'DISTANCE' else None
@@ -747,74 +810,21 @@ def _update_nodes(obj, material):
             if 'lg_region' in shared:
                 socket = (shared['lg_region'].outputs[0] if layer.terrain_mask == LOWGROUND
                           else nodes['terrain_mask'].outputs['Fac'])
-                dest = nodes['combine_masks'].inputs[1]
-                if not dest.is_linked or dest.links[0].from_socket != socket:
-                    tree.links.new(socket, dest)
-        if mode == 'FULL':
-            primary.default_value = 1.
-            nodes['noise_amount'].inputs[1].default_value = 0.
-        elif mode == 'DISTANCE':
-            if 'mask_distance' in nodes:
-                tree.links.new(nodes['mask_distance'].outputs['Value'], primary)
-        elif mode == 'IMAGE':
-            if 'mask_image' in nodes:
-                channel = layer.channel
-                output = nodes['mask_image'] if channel in {'Color', 'Alpha'} else nodes['mask_rgb']
-                tree.links.new(output.outputs[channel], primary)
-        else:
-            value = {'HEIGHT': nodes['mask_position'].outputs['Z'], 'SLOPE': slope,
-                     'NOISE': nodes['mask_noise'].outputs['Fac'],
-                     'ATTRIBUTE': nodes['mask_attribute'].outputs['Fac']}[mode]
-            tree.links.new(value, primary)
-        mapping = nodes['mask_range']
-        lower = min(layer.mask_min, layer.mask_max)
-        upper = max(layer.mask_min, layer.mask_max)
-        # A nonzero minimum interval avoids NaNs for equal endpoints. Falloff
-        # is a radius around the chosen threshold interval in mask units.
-        lower -= layer.falloff if mode in {'HEIGHT', 'SLOPE', 'NOISE'} else 0.
-        upper += layer.falloff if mode in {'HEIGHT', 'SLOPE', 'NOISE'} else 0.
-        mapping.inputs['From Min'].default_value = 0. if mode == 'FULL' else lower
-        mapping.inputs['From Max'].default_value = 1. if mode == 'FULL' else max(lower + 1e-6, upper)
+                _connect(tree, nodes['combine_masks'].inputs[1], socket)
+        signal = None
         if mode == 'DISTANCE':
-            mapping.inputs['From Min'].default_value = layer.radius
-            mapping.inputs['From Max'].default_value = layer.radius + max(.0001, layer.fade)
-        mapping.interpolation_type = layer.easing
-        inverted = (mode == 'DISTANCE') != (layer.invert and mode != 'FULL')
-        mask = nodes['mask_invert'].outputs[0] if inverted else mapping.outputs['Result']
-        # A regional stack already multiplies by its geometry mask at its output.
-        stack = stack_for(settings, zone)
-        solo = stack.solo_uid if zone != 'global' else ''
-        isolated = bool(solo and solo == layer.uid)
-        same_region = layer.combine == 'MULTIPLY' and layer.terrain_mask == source.get('region_attribute')
-        if 'ground_factor' in nodes:
-            full_soil = mode == 'FULL' and (layer.combine == 'NONE' or same_region)
-            nodes['ground_factor'].inputs[1].default_value = float(settings.fill_ground and (full_soil or isolated))
-        if layer.combine != 'NONE' and not same_region and 'combine_masks' in nodes:
-            combine = nodes['combine_masks']
-            combine.operation = layer.combine
-            tree.links.new(mask, combine.inputs[0])
-            mask = combine.outputs[0]
-        ready = ((mode != 'DISTANCE' or layer.center is not None) and
-                 (mode != 'IMAGE' or layer.mask_image is not None))
-        factor = nodes['layer_factor']
-        # Fill inside the existing regional mix only, including its displacement.
-        foundation = zone == 'rock' and not solo and layer.uid == rock_base
-        if isolated or foundation:
-            for link in list(factor.inputs[0].links):
-                tree.links.remove(link)
-            factor.inputs[0].default_value = 1.
-        else:
-            tree.links.new(mask, factor.inputs[0])
-        mixing = zone == 'global' or stack.enabled
-        if solo:
-            factor.inputs[1].default_value = float(mixing and isolated)
-        elif foundation:
-            factor.inputs[1].default_value = float(mixing)
-        else:
-            factor.inputs[1].default_value = layer.strength if mixing and layer.enabled and ready else 0.
+            signal = nodes['mask_distance'].outputs['Value']
+        elif mode == 'IMAGE':
+            output = nodes['mask_image'] if layer.channel in {'Color', 'Alpha'} else nodes['mask_rgb']
+            signal = output.outputs[layer.channel]
+        elif mode != 'FULL':
+            signal = {'HEIGHT': nodes['mask_position'].outputs['Z'], 'SLOPE': slope,
+                      'NOISE': nodes['mask_noise'].outputs['Fac'],
+                      'ATTRIBUTE': nodes['mask_attribute'].outputs['Fac']}[mode]
+        configure_mask(tree, nodes, layer, settings, zone, source.get('region_attribute'), rock_base, signal)
         if (switch and settings.preview_mask and settings.preview_zone == zone
                 and stack_for(settings, zone).active_index == slot):
-            coverage = nodes.get('ground_preview') or nodes.get('regional_factor', factor)
+            coverage = nodes.get('ground_preview') or nodes.get('regional_factor', nodes['layer_factor'])
             tree.links.new(coverage.outputs[0], shared['mask_preview'].inputs['Color'])
             switch.inputs[0].default_value = 1.
     obj.update_tag(refresh={'DATA'})
@@ -979,7 +989,21 @@ def _source_changed(self, context):
             stack = stack_for(obj.tsg_landscape, zone)
             if stack.solo_uid == self.uid and not self.material:
                 stack.solo_uid = ''
+        _sync_scatter(obj)
         queue_refresh(obj)
+
+
+def _sync_scatter(obj, uid=None):
+    from . import material_scatter
+    material_scatter.sync(obj, uid)
+
+
+def _mask_updated(self, context):
+    if self.id_data.session_uid in _restoring or not self.uid:
+        return
+    if self.scatter_group:
+        _sync_scatter(self.id_data, self.uid)
+    _controls_updated(self, context)
 
 
 def _visibility_changed(self, context):
@@ -993,6 +1017,7 @@ def _visibility_changed(self, context):
             stack.solo_uid = ''
             break
     else:
+        _sync_scatter(self.id_data)
         _controls_updated(self, context)
     queue_refresh(self.id_data)
 
@@ -1004,6 +1029,8 @@ def _controls_updated(self, context):
     material = obj.active_material
     if isinstance(self, TSG_Custom_MaterialLayer) and not self.uid:
         return
+    if not isinstance(self, TSG_Custom_MaterialLayer):
+        _sync_scatter(obj)
     if material and material.get('tsg_layered') and material.get('tsg_custom_owner') == obj:
         if not any(other != obj and other.active_material == material for other in bpy.data.objects if other.type == 'MESH'):
             _update_nodes(obj, material)
@@ -1015,16 +1042,17 @@ def _allowed(self, material):
 
 class TSG_Custom_MaterialLayer(bpy.types.PropertyGroup):
     uid: StringProperty()
+    scatter_group: StringProperty(options={'HIDDEN'})
     material: PointerProperty(name='Material', type=bpy.types.Material, poll=_allowed, update=_source_changed)
     enabled: BoolProperty(name='Show Layer', default=True, update=_visibility_changed)
-    strength: FloatProperty(name='Mix Strength', default=1., min=0., max=1., update=_controls_updated)
+    strength: FloatProperty(name='Mix Strength', default=1., min=0., max=1., update=_mask_updated)
     projection: EnumProperty(name='Projection', items=(
         ('AUTO', 'Auto', 'Use triplanar mapping for Rock and the original mapping for other regions'),
         ('TRIPLANAR', 'Triplanar', 'Project tiling UV textures from three directions based on surface slope'),
         ('ORIGINAL', 'Original', 'Use the original mapping of the source material')),
         default='AUTO', update=_source_changed)
     rotation: FloatProperty(name='Rotation Z', subtype='ANGLE', update=_controls_updated)
-    noise_seed: IntProperty(name='Noise Seed', default=0, min=0, max=100000, update=_controls_updated)
+    noise_seed: IntProperty(name='Noise Seed', default=0, min=0, max=100000, update=_mask_updated)
     scale_x: FloatProperty(name='Scale X', description='Scale texture coordinates along X. Higher values make the pattern smaller', default=1., min=.0001, soft_max=20., update=_controls_updated)
     scale_y: FloatProperty(name='Scale Y', description='Scale texture coordinates along Y. Higher values make the pattern smaller', default=1., min=.0001, soft_max=20., update=_controls_updated)
     height_source: EnumProperty(name='Relief Source', items=(
@@ -1053,30 +1081,30 @@ class TSG_Custom_MaterialLayer(bpy.types.PropertyGroup):
     displacement_midlevel: FloatProperty(name='Displacement Midlevel', default=.5, min=0., max=1., update=_controls_updated)
     mask_mode: EnumProperty(name='Mask', items=(('FULL', 'Entire Surface', ''), ('HEIGHT', 'Height', 'Local surface height'), ('SLOPE', 'Slope', 'Surface angle in degrees'), ('NOISE', 'Noise', 'Irregular procedural mask'), ('ATTRIBUTE', 'Attribute / Vertex Group', 'Named attribute or painted vertex group'),
         ('DISTANCE', 'Distance from Object', 'In the selected object’s coordinate space'),
-        ('IMAGE', 'Image / RGBA', 'Use terrain UVs for the mask')), default='FULL', update=_controls_updated)
-    center: PointerProperty(type=bpy.types.Object, name='Center', update=_controls_updated)
-    planar: BoolProperty(name='Ignore Height', default=True, update=_controls_updated)
-    radius: FloatProperty(name='Radius', default=1., min=0., update=_controls_updated)
-    fade: FloatProperty(name='Transition Width', default=.5, min=.0001, update=_controls_updated)
-    mask_image: PointerProperty(type=bpy.types.Image, name='Image', update=_controls_updated)
+        ('IMAGE', 'Image / RGBA', 'Use terrain UVs for the mask')), default='FULL', update=_mask_updated)
+    center: PointerProperty(type=bpy.types.Object, name='Center', update=_mask_updated)
+    planar: BoolProperty(name='Ignore Height', default=True, update=_mask_updated)
+    radius: FloatProperty(name='Radius', default=1., min=0., update=_mask_updated)
+    fade: FloatProperty(name='Transition Width', default=.5, min=.0001, update=_mask_updated)
+    mask_image: PointerProperty(type=bpy.types.Image, name='Image', update=_mask_updated)
     channel: EnumProperty(name='Channel', items=[(name, label, '') for name, label in
-        [('Color','Brightness'), ('Red','R'), ('Green','G'), ('Blue','B'), ('Alpha','A')]], update=_controls_updated)
+        [('Color','Brightness'), ('Red','R'), ('Green','G'), ('Blue','B'), ('Alpha','A')]], update=_mask_updated)
     easing: EnumProperty(name='Transition', items=[
         ('SMOOTHSTEP', 'Smooth', ''), ('LINEAR', 'Linear', ''), ('SMOOTHERSTEP', 'Smoother', '')],
-        update=_controls_updated)
+        update=_mask_updated)
     combine: EnumProperty(name='Terrain Mask', items=[
         ('NONE', 'Unrestricted', ''), ('MULTIPLY', 'Intersect', 'A × B'),
         ('SUBTRACT', 'Subtract', 'A − B'), ('MAXIMUM', 'Union', 'Maximum of A and B')],
-        update=_controls_updated)
-    terrain_mask: EnumProperty(name='Region', items=TERRAIN_MASKS, update=_controls_updated)
-    mask_name: StringProperty(name='Mask Name', default='tsg_layer_lowlands', update=_controls_updated)
-    mask_min: FloatProperty(name='From', default=0., update=_controls_updated)
-    mask_max: FloatProperty(name='To', default=1., update=_controls_updated)
-    falloff: FloatProperty(name='Transition Margin', description='Extend the smooth transition by this amount in mask units. Attributes use the exact From and To limits', default=.1, min=0., soft_max=2., update=_controls_updated)
-    invert: BoolProperty(name='Invert Mask', default=False, update=_controls_updated)
-    noise_scale: FloatProperty(name='Noise Scale', default=2., min=.0001, soft_max=20., update=_controls_updated)
-    noise_detail: FloatProperty(name='Noise Detail', default=2., min=0., max=15., update=_controls_updated)
-    noise_amount: FloatProperty(name='Transition Irregularity', description='Add centered noise to the mask value before smoothing the transition', default=0., min=0., soft_max=1., update=_controls_updated)
+        update=_mask_updated)
+    terrain_mask: EnumProperty(name='Region', items=TERRAIN_MASKS, update=_mask_updated)
+    mask_name: StringProperty(name='Mask Name', default='tsg_layer_lowlands', update=_mask_updated)
+    mask_min: FloatProperty(name='From', default=0., update=_mask_updated)
+    mask_max: FloatProperty(name='To', default=1., update=_mask_updated)
+    falloff: FloatProperty(name='Transition Margin', description='Extend the smooth transition by this amount in mask units. Attributes use the exact From and To limits', default=.1, min=0., soft_max=2., update=_mask_updated)
+    invert: BoolProperty(name='Invert Mask', default=False, update=_mask_updated)
+    noise_scale: FloatProperty(name='Noise Scale', default=2., min=.0001, soft_max=20., update=_mask_updated)
+    noise_detail: FloatProperty(name='Noise Detail', default=2., min=0., max=15., update=_mask_updated)
+    noise_amount: FloatProperty(name='Transition Irregularity', description='Add centered noise to the mask value before smoothing the transition', default=0., min=0., soft_max=1., update=_mask_updated)
 
 
 # Apply explicitly to additions, not RNA defaults: old .blend files omit
@@ -1107,7 +1135,8 @@ class TSG_OT_custom_layer(bpy.types.Operator):
     bl_label = 'Edit custom material layers'
     bl_options = {'REGISTER', 'UNDO'}
     zone: EnumProperty(items=ZONE_ITEMS, default='global')
-    action: EnumProperty(items=[(key, key.title(), '') for key in ('ADD', 'REMOVE', 'UP', 'DOWN', 'COPY', 'PREVIEW', 'SOLO', 'DEFAULT_MASK', 'FIT_GROUND')])
+    index: IntProperty(default=-1, options={'SKIP_SAVE', 'HIDDEN'})
+    action: EnumProperty(items=[(key, key.title(), '') for key in ('ADD', 'REMOVE', 'UP', 'DOWN', 'COPY', 'PREVIEW', 'SOLO', 'DEFAULT_MASK', 'FIT_GROUND', 'SCATTER', 'UNLINK')])
 
     @classmethod
     def description(cls, context, properties):
@@ -1121,6 +1150,8 @@ class TSG_OT_custom_layer(bpy.types.Operator):
             'COPY': 'Duplicate the selected layer and its settings',
             'SOLO': 'Show only the selected material across the region without its internal mask. Click again to restore the blend',
             'PREVIEW': 'Toggle the selected layer’s mask preview',
+            'SCATTER': 'Create or select a live Geo-Scatter vertex group for this material mask',
+            'UNLINK': 'Remove the Geo-Scatter group and keep the material layer',
         }[properties.action]
 
     @classmethod
@@ -1133,6 +1164,27 @@ class TSG_OT_custom_layer(bpy.types.Operator):
         settings = stack_for(terrain, self.zone)
         layers = settings.layers
         index = settings.active_index
+        if self.action == 'SCATTER' and self.index >= 0:
+            index = self.index
+        if self.action in {'SCATTER', 'UNLINK', 'REMOVE'}:
+            if not 0 <= index < len(layers):
+                return {'CANCELLED'}
+            from . import material_scatter
+            layer = layers[index]
+            try:
+                if self.action == 'SCATTER':
+                    name = material_scatter.create(context.active_object, self.zone, layer)
+                    if settings.active_index != index:
+                        settings.active_index = index
+                    self.report({'INFO'}, 'Geo-Scatter mask: ' + name)
+                    return {'FINISHED'}
+                material_scatter.remove(context.active_object, layer.uid, layer.scatter_group)
+                layer.scatter_group = ''
+                if self.action == 'UNLINK':
+                    return {'FINISHED'}
+            except (ValueError, RuntimeError, KeyError) as exc:
+                self.report({'ERROR'}, str(exc))
+                return {'CANCELLED'}
         if self.action == 'FIT_GROUND':
             if self.zone != 'lowground' or not fit_lowground(context, context.active_object):
                 self.report({'WARNING'}, 'Terrain height data is missing. Set the height manually.')
@@ -1179,7 +1231,8 @@ class TSG_OT_custom_layer(bpy.types.Operator):
             return {'CANCELLED'}
         elif self.action == 'COPY':
             source = layers[index]
-            values = {key: getattr(source, key) for key in TSG_Custom_MaterialLayer.__annotations__ if key != 'uid'}
+            values = {key: getattr(source, key) for key in TSG_Custom_MaterialLayer.__annotations__
+                      if key not in {'uid', 'scatter_group'}}
             uses_seed = source.get('tsg_noise_4d', False)
             layer = layers.add()
             layer['tsg_noise_4d'] = uses_seed
@@ -1209,6 +1262,10 @@ class TSG_UL_custom_material_layers(bpy.types.UIList):
             row.label(text='', icon='SOLO_ON')
         row.prop(item, 'enabled', text='')
         row.label(text=item.material.name if item.material else 'Select a material', icon='MATERIAL')
+        if item.material:
+            op = row.operator('object.tsg_custom_layer', icon='GROUP_VERTEX', text='',
+                              depress=bool(item.scatter_group))
+            op.action, op.zone, op.index = 'SCATTER', self.list_id, index
 
 
 def draw_material_layers(body, obj, zone):
@@ -1377,3 +1434,13 @@ def draw_material_layers(body, obj, zone):
         op = preview.operator('object.tsg_custom_layer', icon='HIDE_OFF', depress=active,
                               text='End Mask Preview' if active else 'Preview Mask')
         op.action, op.zone = 'PREVIEW', zone
+        name = layer.scatter_group
+        row = box.row(align=True)
+        button = row.row(align=True)
+        button.enabled = bool(layer.material)
+        op = button.operator('object.tsg_custom_layer', icon='GROUP_VERTEX', depress=bool(name),
+                             text=name or 'Create Geo-Scatter Mask')
+        op.action, op.zone = 'SCATTER', zone
+        if name:
+            op = row.operator('object.tsg_custom_layer', icon='X', text='')
+            op.action, op.zone = 'UNLINK', zone

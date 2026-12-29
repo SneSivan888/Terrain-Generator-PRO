@@ -67,6 +67,8 @@ def _update(layer, context):
     if not node or node.get(KEY) != layer.uid:
         node = next((n for n in tree.nodes if n.get(KEY) == layer.uid), None)
     if node:
+        from . import preview
+        preview.touch(obj)
         _write(node, layer, obj.tsg_relief)
         if not _enabled(obj.tsg_relief, layer):
             _stop_if_previewed(obj, layer)

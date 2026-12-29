@@ -3,7 +3,7 @@
 import bpy
 import numpy as np
 from bpy.props import EnumProperty
-from . import nodes_builder, operators, paint_masks, road_tools
+from . import nodes_builder, operators, paint_masks, road_tools, performance
 
 
 def guide_of(terrain):
@@ -37,7 +37,9 @@ def terrain_heights(context, terrain):
             value = getattr(original.properties.inputs, identifier).value
             if isinstance(value, bpy.types.ID):
                 value = value.original
-            if name == 'Show Water':
+            if name in (performance.VIEW, performance.EDIT):
+                value = 100
+            elif name in ('Show Water', 'Adaptive Terrain Topology'):
                 value = False
             elif name == 'Paint Guide':
                 value = None

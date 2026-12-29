@@ -151,7 +151,9 @@ def convert(context, original, mode, levels, hide_source):
     selected = list(context.selected_objects)
     visibility = original.hide_get(), original.hide_render
     try:
-        mesh = ops._mesh_before_adaptive(original, context, adaptive)
+        from . import preview
+        with preview.render_grid(original):
+            mesh = ops._mesh_before_adaptive(original, context, adaptive)
         if not mesh.polygons:
             raise ValueError('The terrain has no faces.')
         obj = bpy.data.objects.new(original.name + ' Mesh', mesh)
@@ -197,7 +199,9 @@ def convert(context, original, mode, levels, hide_source):
         legacy = tuple(n for n in ops.LEGACY_MASKS if original.vertex_groups.get(n) is not None)
         layers = (layer.scatter_group for layer in original.tsg_relief.layers
                   if layer.scatter_group and original.vertex_groups.get(layer.scatter_group))
-        _weights(obj, original, (*ops.MASK_NAMES, *legacy, *layers))
+        materials = (layer.scatter_group for _, _, layer in custom.all_layers(original.tsg_landscape)
+                     if layer.scatter_group and original.vertex_groups.get(layer.scatter_group))
+        _weights(obj, original, (*ops.MASK_NAMES, *legacy, *layers, *materials))
         if mode in {'ADAPTIVE', 'KEEP'} and adaptive:
             ops._copy_adaptive(adaptive, obj)
             obj['tsg_adaptive_uid'] = obj.modifiers[-1].persistent_uid

@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "terrain_styles_53"
-version = "2.32.6"
+version = "2.33.3"
 name = "Terrain Styles Generator Pro"
 tagline = "Build layered terrain with editable paths and scatter masks"
 maintainer = "Terrain Styles contributors"
@@ -10,4 +10,4 @@ blender_version_min = "5.3.0"
 license = ["SPDX:GPL-3.0-or-later"]
 
 [permissions]
-files = "Save material presets, read textures and exchange heightmaps"
+files = "Save presets, read textures and exchange heightmaps"

@@ -2,7 +2,7 @@
 """Viewport panel directly exposes modifier inputs."""
 import bpy
 from . import adaptive_topology as topo
-from . import presets, dune_field, wet_shoreline, terrain_layers, extent
+from . import presets, dune_field, wet_shoreline, terrain_layers, extent, preview as performance_ui, terrain_presets
 from . import vegetation, mesh_detail, custom_materials, operators, nodes_builder, landscape_masks, layer_materials, road_tools, outcrop, paint_tools, paint_masks, asset_scatter
 
 
@@ -55,6 +55,7 @@ class TSG_PT_panel(bpy.types.Panel):
             layout.operator('object.tsg_finish_road', icon='LOOP_BACK')
             return
         layout.operator('mesh.tsg_generate', icon='MESH_GRID')
+        terrain_presets.draw(layout, context, mod)
         if not mod and obj and obj.get('tsg_mesh_copy'):
             layout.label(text=obj.name, icon='MESH_DATA')
             if 'tsg_baked_peak' in obj:
@@ -103,6 +104,10 @@ class TSG_PT_panel(bpy.types.Panel):
             for name in names:
                 ident=ids.get(name)
                 if ident: box.prop(getattr(mod.properties.inputs,ident),'value',text=name)
+        head, body = layout.panel('tsg_performance', default_closed=True)
+        head.label(text='Performance', icon='TIME')
+        if body:
+            performance_ui.draw(body, obj, mod)
         terrain_layers.draw(layout, obj, mod, preview)
         if topo.ON in ids:
             head, box = layout.panel('tsg_topology', default_closed=True)
@@ -359,7 +364,8 @@ class TSG_PT_detail_mesh(bpy.types.Panel):
         if s.mesh_mode == 'RELIEF':
             box.prop(s, 'mesh_levels')
             mod = operators.modifier(obj)
-            nx, ny = (operators.socket(mod, k).value for k in ('Vertices X', 'Vertices Y'))
+            percent = operators.socket(mod, performance_ui.grid.RENDER).value if performance_ui.supported(mod) else 100
+            nx, ny = performance_ui.counts(mod, percent)
             factor = 2 ** s.mesh_levels
             count = ((nx - 1) * factor + 1) * ((ny - 1) * factor + 1)
             box.label(text=f'Before subdivision ≈ {count:,} vertices', icon='ERROR' if count > 2000000 else 'INFO')
@@ -844,6 +850,8 @@ class TSG_PT_processes(bpy.types.Panel):
         source = operators.socket(mod, 'Heightmap Image')
         layout.prop(source, 'value', text='Heightmap')
         if source.value:
+            if extent.needs_raster_fit(mod.node_group):
+                layout.operator('object.tsg_fit_heightmap', icon='FULLSCREEN_ENTER')
             draw_inputs(layout, mod, [('Heightmap Replace', 'Replace base elevation'),
                         ('Heightmap Strength', 'Map influence'), ('Heightmap Relief', 'Height range (m)'),
                         ('Heightmap Midlevel', 'Zero level'), ('Heightmap Flip Y', 'Flip Y')])

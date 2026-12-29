@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Style recipes. Dimensions are deliberately omitted, so edits are retained."""
+"""Style recipes and starting grids for the Styles & Presets menu."""
 from math import radians
 from . import dune_field
 
@@ -17,25 +17,42 @@ STYLE_INDEX = {'REALISTIC': 0, 'DESERT': 1, 'SCIFI': 2}
 DEFAULT = {'REALISTIC': 'MOUNTAINS', 'DESERT': 'DUNES', 'SCIFI': 'PLATEAUS'}
 DEFAULT_SIZE = 40.
 DEFAULT_VERTICES = 240
-MOUNTAINS = {'Scale': .021, 'Height': 7., 'Detail': 5., 'Ridges': .65, 'Island': .19,
+# Side length in metres and vertex count per axis. Dune Field uses the current grid.
+DEFAULT_GRID = (DEFAULT_SIZE, DEFAULT_VERTICES)
+PRESET_GRIDS = {
+    'MOUNTAINS': DEFAULT_GRID, 'HILLS': DEFAULT_GRID, 'ISLANDS': DEFAULT_GRID, 'MESAS': DEFAULT_GRID,
+    'ALPINE_SCREE': (90., 540), 'BASALT_COAST': (90., 540), 'OCHRE_BADLANDS': (60., 62),
+}
+MOUNTAINS = {'Scale': .021, 'Height': 15.49, 'Detail': 5., 'Ridges': .65, 'Island': .19,
              'Erosion Detail': .24, 'Terraces': 0., 'Style Intensity': .65}
 RECIPES = {
     dune_field.PRESET: ('DESERT', {**dune_field.DEFAULTS, 'Seed': 0., 'Scale': .12,
         'Island': 0., 'Smooth': 0., 'Erosion Detail': 0., 'Clamp Min': -1000., 'Clamp Max': 1000.}),
     'MOUNTAINS': ('REALISTIC', MOUNTAINS),
-    'HILLS': ('REALISTIC', {'Scale': .09, 'Height': 3.5, 'Detail': 3., 'Ridges': .12, 'Island': 0., 'Erosion Detail': .08, 'Terraces': 0., 'Style Intensity': .3}),
-    'ISLANDS': ('REALISTIC', {'Scale': .11, 'Height': 6., 'Detail': 4., 'Ridges': .4, 'Island': 1., 'Erosion Detail': .18, 'Terraces': 0., 'Style Intensity': .55, 'Show Water': True, 'Water Level': .18}),
+    'HILLS': ('REALISTIC', {'Height': 6.5, 'Scale': .05, 'Detail': 2.57, 'Roughness': .86,
+        'Lacunarity': 1.52, 'Warp': .08, 'Ridges': 0., 'Island': 0., 'Erosion Detail': .08,
+        'Style Intensity': .3}),
+    'ISLANDS': ('REALISTIC', {'Height': 12.95, 'Scale': .03, 'Detail': 5.9, 'Roughness': .63,
+        'Lacunarity': 1.73, 'Warp': 0., 'Ridges': .4, 'Island': 1., 'Coast Irregularity': .64,
+        'Terrace Step': 0., 'Erosion Detail': .18, 'Smooth': .98, 'Style Intensity': .55,
+        'Show Water': True, 'Water Level': .18}),
     'DUNES': ('DESERT', {'Scale': .075, 'Height': 3.8, 'Detail': 2., 'Ridges': .0, 'Island': 0., 'Erosion Detail': .02, 'Terraces': 0., 'Style Intensity': .04, 'Warp': .7, 'Dune Realism': 1., 'Dune Bend': 1.8, 'Dune Asymmetry': .64, 'Dune Sharpness': 1.1}),
-    'MESAS': ('DESERT', {'Scale': .095, 'Height': 7., 'Detail': 3., 'Ridges': .25, 'Island': 0., 'Erosion Detail': .2, 'Terraces': .4, 'Style Intensity': .95}),
+    'MESAS': ('DESERT', {'Height': 7.31, 'Scale': .035, 'Detail': 3., 'Lacunarity': 1.91,
+        'Warp': 18.34, 'Ridges': .25, 'Island': 0., 'Coast Irregularity': .29, 'Terraces': .23,
+        'Terrace Step': .49, 'Erosion Detail': 2., 'Smooth': 1., 'Style Intensity': .95}),
     'PLATEAUS': ('SCIFI', {'Scale': .12, 'Height': 5., 'Detail': 2., 'Ridges': .2, 'Island': 0., 'Erosion Detail': .05, 'Terraces': .8, 'Style Intensity': .25}),
     'CRATERS': ('SCIFI', {'Scale': .11, 'Height': 6., 'Detail': 2., 'Ridges': .1, 'Island': 0., 'Erosion Detail': .05, 'Terraces': .5, 'Style Intensity': 1.}),
-    'ALPINE_SCREE': ('REALISTIC', {'Seed': 17., 'Scale': .16, 'Height': 15., 'Detail': 5.5, 'Ridges': .87,
-        'Warp': 2.6, 'Island': .18, 'Thermal Steps': 14, 'Talus Angle': radians(30), 'Transport Rate': .86}),
-    'OCHRE_BADLANDS': ('DESERT', {'Seed': 34., 'Scale': .15, 'Height': 13., 'Detail': 4.2,
-        'Style Intensity': .96, 'Terraces': .57, 'Terrace Step': .65, 'Warp': 2.8, 'Island': .08,
+    'ALPINE_SCREE': ('REALISTIC', {'Height': 37.22, 'Offset': -7.19, 'Seed': 3.15, 'Scale': .008,
+        'Detail': 15., 'Roughness': .45, 'Lacunarity': 2.08, 'Warp': 11.33, 'Ridges': 1.,
+        'Island': .18, 'Erosion Detail': 2., 'Smooth': 0.,
+        'Thermal Steps': 14, 'Talus Angle': radians(30), 'Transport Rate': .86}),
+    'OCHRE_BADLANDS': ('DESERT', {'Height': 18.38, 'Offset': 4.13, 'Seed': 34., 'Scale': .008,
+        'Detail': 13.52, 'Roughness': .58, 'Lacunarity': 1.73, 'Warp': 0., 'Ridges': 1.,
+        'Island': .08, 'Terraces': .57, 'Terrace Step': .65, 'Style Intensity': .96,
         'Thermal Steps': 9, 'Talus Angle': radians(24), 'Transport Rate': .75}),
-    'BASALT_COAST': ('REALISTIC', {'Seed': 8., 'Scale': .14, 'Height': 10., 'Ridges': .71, 'Detail': 4.3,
-        'Island': .87, 'Coast Irregularity': .8, 'Terraces': .62, 'Terrace Step': .84,
+    'BASALT_COAST': ('REALISTIC', {'Height': 31.11, 'Seed': 18.66, 'Scale': .01, 'Detail': 4.3,
+        'Roughness': 1., 'Lacunarity': 2.08, 'Ridges': .71, 'Island': .87,
+        'Coast Irregularity': .8, 'Terrace Step': .84,
         'Thermal Steps': 11, 'Talus Angle': radians(35), 'Transport Rate': .78,
         'Show Water': True, 'Water Level': 1.25}),
 }

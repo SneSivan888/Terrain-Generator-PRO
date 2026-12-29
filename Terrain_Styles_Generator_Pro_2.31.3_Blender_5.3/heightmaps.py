@@ -11,7 +11,7 @@ import numpy as np
 from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper
 
-from . import operators
+from . import operators, extent
 
 
 def noise(x, y, cells, lattice):
@@ -196,6 +196,7 @@ def generate(obj, activate):
             flow = pack('Terrain Runoff', runoff) if runoff is not None else None
             if flow:
                 img['tsg_runoff'] = flow
+            extent.fit_raster(mod)
             operators.set_input(mod, 'Heightmap Image', img)
             if supports_flow:
                 operators.set_input(mod, 'Runoff Image', flow)
@@ -251,6 +252,28 @@ class TSG_PG_heightmap(bpy.types.PropertyGroup):
     valleys: FloatProperty(name='Valley depth', default=3, min=0, max=5000, unit='LENGTH', update=refresh)
     resolution: EnumProperty(name='Map size', items=[(str(s), f'{s} × {s}', '') for s in
                             (256, 512, 1024, 2048)], default='512', update=refresh)
+
+
+class TSG_OT_fit_heightmap(bpy.types.Operator):
+    bl_idname = 'object.tsg_fit_heightmap'
+    bl_label = 'Fit Heightmap to Terrain'
+    bl_description = 'Map the current image and runoff over the full terrain without regenerating the image'
+    bl_options = {'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        mod = operators.modifier(obj)
+        return bool(mod and obj.is_editable and extent.needs_raster_fit(mod.node_group)
+                    and operators.socket(mod, 'Heightmap Image').value)
+
+    def execute(self, context):
+        try:
+            extent.fit_raster(operators.modifier(context.active_object))
+        except (ValueError, RuntimeError, TypeError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        return {'FINISHED'}
 
 
 class TSG_OT_generate_heightmap(bpy.types.Operator):
@@ -390,7 +413,9 @@ class TSG_OT_export_final_heightmap(bpy.types.Operator, ExportHelper):
         path = Path(bpy.path.abspath(bpy.path.ensure_ext(self.filepath, '.png')))
         temporary = None
         try:
-            raster, metadata = final_elevations(context.active_object, int(self.resolution), context)
+            from . import preview
+            with preview.render_grid(context.active_object):
+                raster, metadata = final_elevations(context.active_object, int(self.resolution), context)
             with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
                 temporary = Path(handle.name)
                 handle.write(encode_png(raster, metadata))
@@ -405,4 +430,4 @@ class TSG_OT_export_final_heightmap(bpy.types.Operator, ExportHelper):
         return {'FINISHED'}
 
 
-CLASSES = (TSG_PG_heightmap, TSG_OT_generate_heightmap, TSG_OT_export_heightmap, TSG_OT_export_final_heightmap)
+CLASSES = (TSG_PG_heightmap, TSG_OT_fit_heightmap, TSG_OT_generate_heightmap, TSG_OT_export_heightmap, TSG_OT_export_final_heightmap)

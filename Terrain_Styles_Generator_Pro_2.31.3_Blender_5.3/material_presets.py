@@ -43,7 +43,8 @@ EXTRA = {'rock': ('fill_rock',), 'low': ('fill_ground',), 'outcrop': ('outcrop_t
          'global': ('surface_method',)}
 GROUND = ('lowground_height','lowground_fade','lowground_slope','lowground_slope_fade')
 MIX = {'rock': lm.ROCK_MIX_CONTROLS, 'road': lm.ROAD_MIX_CONTROLS}
-LAYER_KEYS = tuple(cm.TSG_Custom_MaterialLayer.__annotations__)
+# Vertex group names belong to the terrain, not to the reusable material set.
+LAYER_KEYS = tuple(k for k in cm.TSG_Custom_MaterialLayer.__annotations__ if k != 'scatter_group')
 
 
 def directory(create=False):
@@ -61,13 +62,17 @@ def names():
         return []
 
 
-def file_for(name, create=False):
+def validate_name(name):
     name=name.strip()
     if (not name or name.startswith('.') or name.endswith('.') or len(name)>70
         or re.search(r'[<>:"/\\|?*\x00-\x1f]',name)
         or re.fullmatch(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]',name.split('.')[0],re.I)):
         raise ValueError('Use a name of up to 70 characters without slashes.')
-    path=directory(create)/(name+EXT)
+    return name
+
+
+def file_for(name, create=False):
+    path=directory(create)/(validate_name(name)+EXT)
     if path.is_symlink():
         raise ValueError('A symbolic link cannot be used as a preset.')
     return path
@@ -297,6 +302,8 @@ def restore_set(context,data,scope,transitions,notices):
     preview=s.preview_mask
     method=s.surface_method
     before=snapshot(obj)
+    masks = {layer.uid: layer.scatter_group for zone, _, layer in cm.all_layers(s)
+             if zone in data and layer.scatter_group}
     if scope not in ('all','water'):
         entry=data[scope]
         if not any(entry['props'][k] for k in SLOTS[scope]) and not any(
@@ -321,6 +328,9 @@ def restore_set(context,data,scope,transitions,notices):
         obj.update_tag(refresh={'OBJECT','DATA'})
     except Exception:
         assign(obj,{k:before[k] for k in data},True,set(),rollback=True)
+        for _, _, layer in cm.all_layers(s):
+            if layer.uid in masks:
+                layer.scatter_group = masks[layer.uid]
         s.surface_method=method
         s.previous_surface=previous
         if original_link:
@@ -331,6 +341,10 @@ def restore_set(context,data,scope,transitions,notices):
         s.preview_mask=preview
         obj.update_tag(refresh={'OBJECT','DATA'})
         raise
+    if masks:
+        from . import material_scatter
+        for uid, name in masks.items():
+            material_scatter.remove(obj, uid, name)
     if scope!='water' and vegetation.preview_name(mod):
         vegetation.stop_preview(obj)
 

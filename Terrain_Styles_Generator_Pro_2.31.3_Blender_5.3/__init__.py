@@ -5,13 +5,13 @@ from bpy.app.handlers import persistent
 from bpy.props import PointerProperty
 from . import operators, ui, layer_materials, road_tools, paint_tools, asset_scatter, heightmaps
 
-from . import custom_materials, vegetation, material_presets, mesh_presets, terrain_layers, extent
+from . import custom_materials, vegetation, material_presets, mesh_presets, terrain_layers, extent, preview, terrain_presets
 
 CLASSES = ((custom_materials.TSG_Custom_MaterialLayer, custom_materials.TSG_PG_zone_stack,
             layer_materials.TSG_PG_landscape,
             custom_materials.TSG_OT_custom_layer, custom_materials.TSG_UL_custom_material_layers) + mesh_presets.CLASSES + operators.CLASSES + road_tools.CLASSES +
            paint_tools.CLASSES + asset_scatter.CLASSES + heightmaps.CLASSES + vegetation.CLASSES +
-           terrain_layers.CLASSES + (extent.TSG_PG_extent,) + ui.CLASSES + material_presets.CLASSES)
+           terrain_layers.CLASSES + (extent.TSG_PG_extent, preview.TSG_PG_performance, preview.TSG_OT_enable_performance) + terrain_presets.CLASSES + ui.CLASSES + material_presets.CLASSES)
 _syncing = False
 
 @persistent
@@ -31,18 +31,24 @@ def register() -> None:
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     material_presets.register_properties()
+    bpy.types.Object.tsg_performance = PointerProperty(type=preview.TSG_PG_performance)
     bpy.types.Object.tsg_extent = PointerProperty(type=extent.TSG_PG_extent)
     bpy.types.Object.tsg_relief = PointerProperty(type=terrain_layers.TSG_PG_relief_stack)
     bpy.types.Object.tsg_mesh_style = PointerProperty(type=mesh_presets.MeshStyle)
     bpy.types.Object.tsg_heightmap = PointerProperty(type=heightmaps.TSG_PG_heightmap)
     bpy.types.Object.tsg_landscape = PointerProperty(type=layer_materials.TSG_PG_landscape)
     bpy.types.Scene.tsg_road_edit_terrain = PointerProperty(type=bpy.types.Object, options={'SKIP_SAVE'})
+    bpy.types.WindowManager.tsg_terrain_preset = bpy.props.StringProperty(options={'SKIP_SAVE'})
+    preview.register()
     bpy.types.VIEW3D_MT_mesh_add.append(ui.menu_func)
     if sync_surface_materials not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(sync_surface_materials)
 
 def unregister() -> None:
     material_presets.unregister_properties()
+    preview.unregister()
+    del bpy.types.WindowManager.tsg_terrain_preset
+    del bpy.types.Object.tsg_performance
     del bpy.types.Object.tsg_extent
     del bpy.types.Object.tsg_relief
     del bpy.types.Object.tsg_mesh_style

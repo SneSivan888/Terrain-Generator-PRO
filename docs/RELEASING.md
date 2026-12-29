@@ -30,6 +30,10 @@ The release script reads add-on commits since the previous version tag. It uses 
 
 The repository README shows up to five distinct highlights, newest first. The full list appears in GitHub Releases. Each version replaces only the text between the `release-highlights` markers. Keep both markers in the README. Changes to the repository README and images alone do not trigger a new version.
 
+## Geometry Nodes template
+
+The add-on includes a compressed `terrain.blend` built with Blender Python 5.3.1. When changing a graph builder listed in `template.signature()`, run `python -I -B scripts/build_template.py` from the repository root with the same Blender Python package. Include the updated template with the sources. The packaged tests fail if a new terrain has to fall back to the Python builder.
+
 ## Local validation
 
 Use a clean checkout and Python 3.13 with `bpy==5.3.1` installed. The preparation step updates versioned files locally. Run the following in Bash from the repository root.

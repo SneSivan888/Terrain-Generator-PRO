@@ -85,7 +85,7 @@ def prepare(output):
 
     output.mkdir(parents=True, exist_ok=True)
     with ZipFile(output / f"Terrain_Styles_{version}_EN.zip", "w", ZIP_DEFLATED) as archive:
-        for path in [*sources, ADDON / "LICENSE.txt", ADDON / "README.md", snapshot]:
+        for path in [*sources, ADDON / "terrain.blend", ADDON / "LICENSE.txt", ADDON / "README.md", snapshot]:
             archive.write(path, path.name)
 
     # On a retry, compare with the tag before this one and skip the bot commit.

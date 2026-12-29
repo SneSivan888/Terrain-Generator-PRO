@@ -152,7 +152,8 @@ class TSG_OT_generate(bpy.types.Operator):
             for item in context.selected_objects: item.select_set(False)
             obj.select_set(True); context.view_layer.objects.active=obj
             ensure_scatter_groups(obj)
-            group=nodes_builder.create_group(); group['tsg_generator']=True; group['tsg_version']=GENERATOR_VERSION; mod=obj.modifiers.new('Terrain Geometry','NODES'); mod.node_group=group
+            from . import template
+            group=template.create(); group['tsg_generator']=True; group['tsg_version']=GENERATOR_VERSION; mod=obj.modifiers.new('Terrain Geometry','NODES'); mod.node_group=group
             if self.dunes:
                 obj.name = 'Dune Field'
                 for axis in 'XY':
@@ -187,6 +188,9 @@ class TSG_OT_preset(bpy.types.Operator):
         try:
             obj = context.active_object
             apply_recipe(obj, self.choice, keep_surface=obj.tsg_landscape.keep_preset_surface)
+            if self.choice in presets.PRESET_GRIDS:
+                from . import extent
+                extent.apply_grid(obj, modifier(obj), *presets.PRESET_GRIDS[self.choice])
             self.report({'INFO'}, 'Terrain preset applied')
             return {'FINISHED'}
         except Exception as exc: self.report({'ERROR'},str(exc)); return {'CANCELLED'}
@@ -389,6 +393,8 @@ def rebuild_layers(context, *, mix=None):
                   or (old and old.get('tsg_outcrop_surface')))
     composite, notices = layer_materials.build(context, settings, with_outcrop=rock_active)
     try:
+        # A new Ground or Lowlands base can change the first layer's coverage.
+        custom_materials._sync_scatter(obj)
         if any(custom_materials._project(layer, zone)
                for zone, _, layer in custom_materials.all_layers(settings) if layer.material):
             from . import triplanar
@@ -620,7 +626,10 @@ class TSG_OT_load_heightmap(bpy.types.Operator, ImportHelper):
                     raise ValueError('Image has no readable pixel data')
                 img.colorspace_settings.name = 'Non-Color'
                 img['tsg_elevation_source'] = True
-            set_input(modifier(context.active_object), 'Heightmap Image', img)
+            from . import extent
+            mod = modifier(context.active_object)
+            extent.fit_raster(mod)
+            set_input(mod, 'Heightmap Image', img)
             context.active_object.update_tag()
             self.report({'INFO'}, f'Heightmap loaded: {img.name}')
             return {'FINISHED'}

@@ -1,15 +1,55 @@
-# Terrain Styles Generator Pro 2.32.6
+# Terrain Styles Generator Pro 2.33.3
 
 Build procedural landscapes in Blender 5.3 with Geometry Nodes, layered materials, editable paths and scatter masks.
 
 ## Install and create a landscape
 
 1. In Blender, open **Edit → Preferences → Add-ons**. Choose **Install from Disk** from the menu and select the extension ZIP. Enable Terrain Styles Generator Pro.
-2. Place the 3D cursor where the terrain should appear. In the 3D Viewport press **N** and open **Terrain**. Click **Generate Terrain** or use **Add → Mesh → Terrain Styles**. New terrain starts with **Mountains** on a 40 × 40 m grid with 240 × 240 vertices. The starting values are **Height** 7, **Scale** 0.021 and **Island** 0.19.
+2. Place the 3D cursor where the terrain should appear. In the 3D Viewport press **N** and open **Terrain**. Click **Generate Terrain** or use **Add → Mesh → Terrain Styles**. New terrain starts with **Mountains** on a 40 × 40 m grid with 240 × 240 vertices. The starting values are **Height** 15.49, **Scale** 0.021 and **Island** 0.19.
 3. Select the terrain and open **Styles & Presets**. Choose Mountains, Hills, Islands, Mesas, Alpine Scree, Ochre Badlands, Basalt Coast or Dune Field from the dropdown. The preset applies immediately to the selected terrain. To vary the result, adjust **Noise → Seed** or **Dune Field → Seed**.
-4. Use **Material Preview** or **Rendered** shading to inspect the surface. Start at a low resolution and increase **Vertices X/Y** for the final result. Narrow riverbanks and beaches need enough vertices to capture their shape.
+4. Use **Material Preview** or **Rendered** shading to inspect the surface. Choose your working and final resolutions under **Performance**. Narrow riverbanks and beaches need enough vertices to capture their shape.
 
 Save a copy before upgrading an older terrain. **Upgrade Terrain** rebuilds the node group and retains matching inputs. Changes to generation algorithms can change the shape.
+
+## Styles & Presets
+
+Choosing a terrain style resets **Shape**, **Noise** and **Adjustments** to its starting values. The seven styles below turn on **Extend Terrain** and **Keep Vertex Spacing**. If you have resized a landscape, choose the style first and resize it afterwards. **Dune Field** keeps the current grid.
+
+| Style | Size (m) | Vertices | Height | Offset |
+| --- | --- | --- | ---: | ---: |
+| Mountains | 40 × 40 | 240 × 240 | 15.49 | 0 |
+| Hills | 40 × 40 | 240 × 240 | 6.50 | 0 |
+| Islands | 40 × 40 | 240 × 240 | 12.95 | 0 |
+| Mesas | 40 × 40 | 240 × 240 | 7.31 | 0 |
+| Alpine Scree | 90 × 90 | 540 × 540 | 37.22 | −7.19 |
+| Ochre Badlands | 60 × 60 | 62 × 62 | 18.38 | 4.13 |
+| Basalt Coast | 90 × 90 | 540 × 540 | 31.11 | 0 |
+
+**Islands** starts with **Terrace Step** at zero. Increase both **Terrace Step** and **Terraces** to create ledges.
+
+## Performance
+
+**Generate Terrain** loads an independent Geometry Nodes group from the bundled template. It can rebuild the group from Python if the template is unavailable. For an existing 2.32.6 landscape, select **Terrain → Performance → Enable Performance Controls** once. Earlier generators may need **Upgrade Terrain** first.
+
+**Shape → Vertices X/Y** sets the base grid. **Performance** controls the percentage of that count on each axis. Both sliders start at 100% and range from 10% to 200%, with a limit of 2,048 vertices per axis before adaptive refinement.
+
+| Control | Example on a 240 × 240 grid |
+| --- | --- |
+| Viewport Resolution | 75% shows 180 × 180 vertices in the 3D Viewport. |
+| Render Resolution | 150% gives 360 × 360 vertices for final renders, **Convert Terrain to Mesh** and **Export Final Terrain**. |
+| Auto Preview | Enabled by default. Editing numeric terrain controls or layer settings temporarily reduces viewport density. |
+| While Editing | At the default 50%, the 180 × 180 viewport grid becomes 90 × 90 during edits. |
+| Restore Delay | The regular viewport grid returns after 0.5 seconds of inactivity by default. |
+
+Lower resolutions can change the appearance of erosion, masks, scatter and narrow features. To inspect the final grid, match both resolutions and let the preview settle. Turn off **Auto Preview** to keep viewport density constant.
+
+## Terrain Presets
+
+1. Select the procedural landscape in Object Mode. End mask previews. Open **Terrain Presets** below **Generate Terrain**, click **Save as New** and enter a name.
+2. Place the 3D cursor at the desired location. Select the saved terrain and choose **Create from Preset**. Blender creates a new editable collection. The original terrain stays in place, so move the cursor first to avoid overlap.
+3. Edit the new landscape independently. **Overwrite** updates the selected preset after confirmation. The trash button moves it into the **Archive** subfolder. The folder button opens the library for backup. File changes are independent of Blender undo.
+
+Each preset stores the terrain object, its Geometry Nodes and performance settings, layers, masks, water, materials, road and outcrop guides, paint data and native asset scatter children. Packed images travel with the preset. Keep external textures and linked libraries available. Separate third-party scatter systems and scene lighting are outside the preset. To reuse just the surface on a different landscape, choose **Material Presets**.
 
 ## Extend a landscape
 
@@ -99,6 +139,10 @@ For an existing generated landscape, choose **Terrain → Styles & Presets → D
 
 Adjust the terrain dimensions, noise frequency, detail and seed before adding small features. Use ridges, valleys, terraces and warp to break up regular shapes. Thermal erosion redistributes material on steep slopes. Increasing the number of steps adds computation time.
 
+**Generate Heightmap** maps the elevation image and runoff across the full current **Size X** and **Size Y**, even with **Extend Terrain** on. The base image scales with the terrain. After resizing a river or ridge, regenerate the map to recalculate its guide and widths in meters. **Map size** controls pixel resolution.
+
+For an older terrain with a flat border, use **Heightmap Generator → Fit Heightmap to Terrain** to correct the mapping while keeping the original image, seed and blend settings. The button appears only on affected graphs with an assigned heightmap. Generating or loading a heightmap also corrects the mapping.
+
 Use **Generate Heightmap** to create a height image. Choose a non-color image for height data. Set the zero level and influence, then decide whether the map replaces the base elevation. **Export Heightmap PNG** exports the map. Use **Export Final Terrain** when you need the evaluated terrain instead.
 
 For steep slopes, use the subdivision preview to inspect where extra geometry is needed. Blue indicates the original mesh, turquoise through yellow represent one to three passes, and red through purple represent four or five. A pass that exceeds the vertex budget is skipped. Smoothing changes the shape of the refined slopes. Smooth shading changes only the shading.
@@ -138,6 +182,14 @@ Select a region, add a layer and choose a node material. Later layers cover earl
 - Choose height, slope, noise, an attribute or vertex group, distance from an object, or an image channel as the layer mask. Use **Intersect**, **Subtract** or **Union** to combine it with a terrain mask. Check **From**, **To** and **Invert Mask** if coverage looks reversed.
 - For steep rock faces, try triplanar projection with tileable textures. Larger texture coordinate multipliers make patterns smaller. Keep original mapping for shaders that require specific UVs or attributes.
 
+### Use a custom material mask in Geo-Scatter
+
+1. Select a layer in **Rock**, **Beach**, **Lowlands**, **LowGround** or **Highlands** and assign a material. **Beach** appears when **Show Water** is on. Existing global layers also support masks.
+2. Click **Create Geo-Scatter Mask** below **Preview Mask**, or click the vertex group icon on the layer row. In Geo-Scatter, use the displayed group name as the density mask on the same terrain. A Rock layer using a material called Granite creates `GeoScatter_Mat_Rock_Granite`.
+3. Adjust the mask, **Mix Strength** or regional controls. The weights follow **Preview Mask** at the terrain vertices, including **Solo** and continuous bases. Later layers can cover a material without changing its own mask. The separate water plane always has zero weight. Increase grid density for finer transitions.
+
+Click the group name to select it again. **X** removes the group and keeps the material. Copies start without a group. Deleting a layer or replacing its region with a material preset removes its linked masks. Saving a full **Terrain Preset** keeps the live groups. **Convert Terrain to Mesh** transfers the current weights to the mesh copy.
+
 ## Save and reuse material presets
 
 1. Apply the materials, open **Material Presets** and choose **Save as New**. Enter a unique name of up to 70 characters without slashes.
@@ -146,7 +198,7 @@ Select a region, add a layer and choose a node material. Later layers cover earl
 
 Saving and overwriting always store the whole set, including layer order, materials, masks and relief settings. Loading an entire set also replaces empty regions and shared mapping. Loading one region preserves the target’s shared mapping. Rock includes scree, Beach includes the seabed, Lowlands includes Ground and Runoff, and Road includes both surfaces and their blend.
 
-Presets leave the terrain shape, seed, resolution, curves, paint data, water level, scatter settings and subdivision modifier unchanged. Enable water and outcrops separately. Temporary previews and Solo are excluded.
+Presets leave the terrain shape, seed, resolution, curves, paint data, water level, independent scatter settings and subdivision modifier unchanged. Enable water and outcrops separately. Temporary previews and Solo are excluded.
 
 **Open Folder** opens Blender’s user data directory under `datafiles/terrain_styles/material_presets`. Back up the `.tsg.blend` files there. Removing a set moves it to **Archive**. File operations cannot be undone with scene undo. Save edited images and pack textures before saving a portable set. External images must remain at their original absolute paths.
 

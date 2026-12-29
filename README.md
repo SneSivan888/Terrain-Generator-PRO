@@ -66,9 +66,9 @@ To widen the landscape, increase **Shape → Size X** from 40 to 60 m. With **Ex
   <tr>
     <td width="58%" valign="middle">
       <h3>Try a coastal scene</h3>
-      <p>With the terrain selected, open <strong>Styles &amp; Presets</strong> and choose <strong>Basalt Coast</strong>. The preset applies immediately.</p>
+      <p>With the terrain selected, open <strong>Styles &amp; Presets</strong> and choose <strong>Basalt Coast</strong>. The preset sets a 90 × 90 m footprint with 540 × 540 vertices. Resize it after choosing the style.</p>
       <p>Change <strong>Noise → Seed</strong> to explore different coastlines. Adjust <strong>Water → Water Level</strong> to expose beaches or isolate rock formations.</p>
-      <p>Switch to <strong>Material Preview</strong> to inspect the shoreline. Start with a low vertex count while composing the scene, then increase <strong>Shape → Vertices X/Y</strong> to resolve narrow channels.</p>
+      <p>Switch to <strong>Material Preview</strong> to inspect the shoreline. Try <strong>Performance → Viewport Resolution</strong> at 50% to work with 270 × 270 base vertices. Leave <strong>Render Resolution</strong> at 100% for the full grid.</p>
     </td>
     <td width="42%" align="center">
       <img src="images/panel1.png" width="398" alt="The Terrain Styles sidebar in Blender, with Generate Terrain above the shape, material, water, road and scatter controls.">
@@ -79,6 +79,10 @@ To widen the landscape, increase **Shape → Size X** from 40 to 60 m. With **Ex
 ## Terrain presets and sand dunes
 
 Choose **Mountains**, **Hills**, **Islands**, **Mesas**, **Alpine Scree**, **Ochre Badlands**, **Basalt Coast** or **Dune Field** under **Styles & Presets**.
+
+The first seven styles reset the grid when selected. **Dune Field** keeps the current grid. [Compare the starting sizes and heights](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/README.md#styles--presets)
+
+To keep your own version, choose **Terrain Presets → Save as New**. Move the 3D cursor and click **Create from Preset** to try a different coastline on an independent copy. [Save and reuse a landscape](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Terrain-Presets#save-and-reuse-a-landscape)
 
 For sand dunes, choose **Add → Mesh → Dune Field**. In the **Terrain** sidebar, turn the wind with **Direction**, soften the ridges with **Crest Smoothness** and add small ripples under **Fine Geometry**. [Dune Field guide](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Dune-Field)
 
@@ -101,6 +105,10 @@ For winding ridges, choose **Add Layer → Warped Noise**. Set **Blending → Bl
 
 Combine height, slope, noise and painted masks to control where each material appears. Preview a mask in isolation, then save the layer stack as a **Material Preset** to reuse on another terrain or an existing mesh.
 
+### Scatter on a material layer
+
+To place pebbles on a strip of sand, select a **Beach** layer and click **Preview Mask**. Adjust the mask until it covers the strip, then click **Create Geo-Scatter Mask**. In Geo-Scatter, choose the vertex group shown on the button as the density mask. Changes to **Mix Strength** update the weights. [Material mask guide](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Materials-and-Presets#use-a-material-mask-in-geo-scatter)
+
 ### Wet Shoreline
 
 Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Width** and **Softness** to control how far the moisture spreads and how gradually it fades. Use **Edge Variation** and **Patch Size** to break up the edge. [Wet Shoreline guide](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Water-and-Wet-Shoreline)
@@ -122,8 +130,8 @@ Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Widt
 ## Roads, vegetation and heightmap export
 
 - **Roads and ridges.** Draw a curve on the terrain, adjust its control points and tune the road shoulders or the profile of a rocky ridge.
-- **Vegetation.** Paint placement masks, scatter your own models and control how close vegetation grows to roads, water and exposed rock. Grass and LowGround vertex groups are available for Geo-Scatter.
-- **Heightmaps.** Generate a heightmap, shape the slopes with thermal erosion and export the final elevation map as a PNG up to 4096 × 4096 pixels.
+- **Vegetation.** Paint placement masks, scatter your own models and control how close vegetation grows to roads, water and exposed rock. Use Grass, LowGround or a live mask from a terrain or material layer in Geo-Scatter.
+- **Heightmaps.** Generate a heightmap, shape the slopes with thermal erosion and export the final elevation map as a PNG up to 4096 × 4096 pixels. [Fit a heightmap to a resized terrain](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Heightmaps-and-Erosion#fit-a-heightmap-to-a-resized-terrain)
 - **Editable meshes.** Convert the terrain to a separate mesh, optionally bake displacement into its vertices and keep the original generator for revisions.
 
 ## Project
