@@ -3,7 +3,7 @@
 ```toml
 schema_version = "1.0.0"
 id = "terrain_styles_53"
-version = "2.32.6"
+version = "2.33.3"
 name = "Terrain Styles Generator Pro"
 tagline = "Build layered terrain with editable paths and scatter masks"
 maintainer = "Terrain Styles contributors"
@@ -13,7 +13,7 @@ blender_version_min = "5.3.0"
 license = ["SPDX:GPL-3.0-or-later"]
 
 [permissions]
-files = "Save material presets, read textures and exchange heightmaps"
+files = "Save presets, read textures and exchange heightmaps"
 ```
 
 ## __init__.py
@@ -26,13 +26,13 @@ from bpy.app.handlers import persistent
 from bpy.props import PointerProperty
 from . import operators, ui, layer_materials, road_tools, paint_tools, asset_scatter, heightmaps
 
-from . import custom_materials, vegetation, material_presets, mesh_presets, terrain_layers, extent
+from . import custom_materials, vegetation, material_presets, mesh_presets, terrain_layers, extent, preview, terrain_presets
 
 CLASSES = ((custom_materials.TSG_Custom_MaterialLayer, custom_materials.TSG_PG_zone_stack,
             layer_materials.TSG_PG_landscape,
             custom_materials.TSG_OT_custom_layer, custom_materials.TSG_UL_custom_material_layers) + mesh_presets.CLASSES + operators.CLASSES + road_tools.CLASSES +
            paint_tools.CLASSES + asset_scatter.CLASSES + heightmaps.CLASSES + vegetation.CLASSES +
-           terrain_layers.CLASSES + (extent.TSG_PG_extent,) + ui.CLASSES + material_presets.CLASSES)
+           terrain_layers.CLASSES + (extent.TSG_PG_extent, preview.TSG_PG_performance, preview.TSG_OT_enable_performance) + terrain_presets.CLASSES + ui.CLASSES + material_presets.CLASSES)
 _syncing = False
 
 @persistent
@@ -52,18 +52,24 @@ def register() -> None:
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     material_presets.register_properties()
+    bpy.types.Object.tsg_performance = PointerProperty(type=preview.TSG_PG_performance)
     bpy.types.Object.tsg_extent = PointerProperty(type=extent.TSG_PG_extent)
     bpy.types.Object.tsg_relief = PointerProperty(type=terrain_layers.TSG_PG_relief_stack)
     bpy.types.Object.tsg_mesh_style = PointerProperty(type=mesh_presets.MeshStyle)
     bpy.types.Object.tsg_heightmap = PointerProperty(type=heightmaps.TSG_PG_heightmap)
     bpy.types.Object.tsg_landscape = PointerProperty(type=layer_materials.TSG_PG_landscape)
     bpy.types.Scene.tsg_road_edit_terrain = PointerProperty(type=bpy.types.Object, options={'SKIP_SAVE'})
+    bpy.types.WindowManager.tsg_terrain_preset = bpy.props.StringProperty(options={'SKIP_SAVE'})
+    preview.register()
     bpy.types.VIEW3D_MT_mesh_add.append(ui.menu_func)
     if sync_surface_materials not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(sync_surface_materials)
 
 def unregister() -> None:
     material_presets.unregister_properties()
+    preview.unregister()
+    del bpy.types.WindowManager.tsg_terrain_preset
+    del bpy.types.Object.tsg_performance
     del bpy.types.Object.tsg_extent
     del bpy.types.Object.tsg_relief
     del bpy.types.Object.tsg_mesh_style
@@ -639,7 +645,7 @@ def planar_distance(tree, node, curve, label):
 """Non-destructive user material layers, expressed entirely as native shaders.
 
 Source graphs are snapshots: Apply Materials imports edited sources again.
-Layer controls edit existing sockets, never rebuild terrain or scatter data.
+Linked Geo-Scatter masks use the same controls on the generated terrain.
 """
 
 import math
@@ -1050,10 +1056,15 @@ def _mask_graph(tree, index, local_position):
     channels = _node(tree, 'ShaderNodeSeparateColor', 'mask_rgb', index)
     tree.links.new(image.outputs['Color'], channels.inputs[0])
     terrain = _node(tree, 'ShaderNodeAttribute', 'terrain_mask', index)
-    combine = _math(tree, 'MULTIPLY', 'combine_masks', index, None, terrain.outputs['Fac'])
-    combine.use_clamp = True
     attr = _node(tree, 'ShaderNodeAttribute', 'mask_attribute', index)
     attr.attribute_type = 'GEOMETRY'
+    return mask_curve(tree, index, local_position, terrain.outputs['Fac'])
+
+
+def mask_curve(tree, index, local_position, terrain):
+    """Common nodes for the shader preview and the vertex field."""
+    combine = _math(tree, 'MULTIPLY', 'combine_masks', index, None, terrain)
+    combine.use_clamp = True
     separate = _node(tree, 'ShaderNodeSeparateXYZ', 'mask_position', index)
     tree.links.new(local_position, separate.inputs[0])
     noise = _node(tree, 'ShaderNodeTexNoise', 'mask_noise', index)
@@ -1070,8 +1081,6 @@ def _mask_graph(tree, index, local_position):
     invert = _math(tree, 'SUBTRACT', 'mask_invert', index, 1., mapping.outputs['Result'])
     factor = _math(tree, 'MULTIPLY', 'layer_factor', index, mapping.outputs['Result'], 1.)
     factor.use_clamp = True
-    # Source sockets are retained as tags through their nodes; no external mesh
-    # attributes are written or mirrored by the material system.
     return factor.outputs[0]
 
 
@@ -1139,6 +1148,12 @@ def fit_lowground(context, obj):
 # pre-displacement grid avoids a feedback loop between height and relief.
 def lowground_graph(tree):
     def attr(name, y):
+        if tree.type == 'GEOMETRY':
+            node = _node(tree, 'GeometryNodeInputNamedAttribute', 'lg_' + name, label=name)
+            node.data_type = 'FLOAT'
+            node.inputs['Name'].default_value = name
+            node.location = (-3000, y)
+            return node.outputs['Attribute']
         node = _node(tree, 'ShaderNodeAttribute', 'lg_' + name, label=name)
         node.attribute_name = name
         node.location = (-3000, y)
@@ -1325,6 +1340,70 @@ def _roles(tree, index):
     return {node.get('tsg_custom_role'): node for node in tree.nodes if node.get('tsg_custom_layer_index') == index}
 
 
+def _connect(tree, port, value):
+    if value is None:
+        for link in list(port.links):
+            tree.links.remove(link)
+        port.default_value = 1.
+    elif not port.is_linked or port.links[0].from_socket != value:
+        tree.links.new(value, port)
+
+
+def configure_mask(tree, nodes, layer, settings, zone, region, rock_base, signal, *, underlay=True):
+    """Match Preview Mask, including Solo, base layers and regional exclusions."""
+    mode = layer.mask_mode
+    noise = nodes['mask_noise']
+    if zone != 'global' or layer.get('tsg_noise_4d'):
+        noise.noise_dimensions = '4D'
+        noise.inputs['W'].default_value = layer.noise_seed * .731
+    nodes['mask_noise'].inputs['Scale'].default_value = layer.noise_scale
+    nodes['mask_noise'].inputs['Detail'].default_value = layer.noise_detail
+    nodes['noise_amount'].inputs[1].default_value = 0. if mode == 'FULL' else layer.noise_amount
+    _connect(tree, nodes['mask_primary'].inputs[0], signal)
+    mapping = nodes['mask_range']
+    lower = min(layer.mask_min, layer.mask_max)
+    upper = max(layer.mask_min, layer.mask_max)
+    # A nonzero minimum interval avoids NaNs for equal endpoints. Falloff
+    # is a radius around the chosen threshold interval in mask units.
+    lower -= layer.falloff if mode in {'HEIGHT', 'SLOPE', 'NOISE'} else 0.
+    upper += layer.falloff if mode in {'HEIGHT', 'SLOPE', 'NOISE'} else 0.
+    mapping.inputs['From Min'].default_value = 0. if mode == 'FULL' else lower
+    mapping.inputs['From Max'].default_value = 1. if mode == 'FULL' else max(lower + 1e-6, upper)
+    if mode == 'DISTANCE':
+        mapping.inputs['From Min'].default_value = layer.radius
+        mapping.inputs['From Max'].default_value = layer.radius + max(.0001, layer.fade)
+    mapping.interpolation_type = layer.easing
+    inverted = (mode == 'DISTANCE') != (layer.invert and mode != 'FULL')
+    mask = nodes['mask_invert'].outputs[0] if inverted else mapping.outputs['Result']
+    # A regional stack already multiplies by its geometry mask at its output.
+    stack = stack_for(settings, zone)
+    solo = stack.solo_uid if zone != 'global' else ''
+    isolated = bool(solo and solo == layer.uid)
+    same_region = layer.combine == 'MULTIPLY' and layer.terrain_mask == region
+    if 'ground_factor' in nodes:
+        full_soil = mode == 'FULL' and (layer.combine == 'NONE' or same_region)
+        nodes['ground_factor'].inputs[1].default_value = float(underlay and settings.fill_ground and (full_soil or isolated))
+    if layer.combine != 'NONE' and not same_region and 'combine_masks' in nodes:
+        combine = nodes['combine_masks']
+        if combine.operation != layer.combine:
+            combine.operation = layer.combine
+        _connect(tree, combine.inputs[0], mask)
+        mask = combine.outputs[0]
+    ready = ((mode != 'DISTANCE' or layer.center is not None) and
+             (mode != 'IMAGE' or layer.mask_image is not None))
+    factor = nodes['layer_factor']
+    # Fill inside the existing regional mix only, including its displacement.
+    foundation = zone == 'rock' and not solo and layer.uid == rock_base
+    _connect(tree, factor.inputs[0], None if isolated or foundation else mask)
+    mixing = bool(layer.material) and (zone == 'global' or stack.enabled)
+    if solo:
+        factor.inputs[1].default_value = float(mixing and isolated)
+    elif foundation:
+        factor.inputs[1].default_value = float(mixing)
+    else:
+        factor.inputs[1].default_value = layer.strength if mixing and layer.enabled and ready else 0.
+
+
 def _update_nodes(obj, material):
     settings = obj.tsg_landscape
     tree = material.node_tree
@@ -1363,18 +1442,8 @@ def _update_nodes(obj, material):
         if _ANGLE in source.inputs:
             source.inputs[_ANGLE].default_value = layer.rotation
             nodes['height_rotation'].inputs['Angle'].default_value = layer.rotation
-        noise = nodes['mask_noise']
-        if zone != 'global' or layer.get('tsg_noise_4d'):
-            noise.noise_dimensions = '4D'
-            noise.inputs['W'].default_value = layer.noise_seed * .731
         _update_relief(tree, nodes, source, layer)
-        nodes['mask_noise'].inputs['Scale'].default_value = layer.noise_scale
-        nodes['mask_noise'].inputs['Detail'].default_value = layer.noise_detail
-        nodes['noise_amount'].inputs[1].default_value = layer.noise_amount
         nodes['mask_attribute'].attribute_name = layer.mask_name
-        primary = nodes['mask_primary'].inputs[0]
-        for link in list(primary.links):
-            tree.links.remove(link)
         mode = layer.mask_mode
         if 'mask_coords' in nodes:
             nodes['mask_coords'].object = layer.center if mode == 'DISTANCE' else None
@@ -1384,74 +1453,21 @@ def _update_nodes(obj, material):
             if 'lg_region' in shared:
                 socket = (shared['lg_region'].outputs[0] if layer.terrain_mask == LOWGROUND
                           else nodes['terrain_mask'].outputs['Fac'])
-                dest = nodes['combine_masks'].inputs[1]
-                if not dest.is_linked or dest.links[0].from_socket != socket:
-                    tree.links.new(socket, dest)
-        if mode == 'FULL':
-            primary.default_value = 1.
-            nodes['noise_amount'].inputs[1].default_value = 0.
-        elif mode == 'DISTANCE':
-            if 'mask_distance' in nodes:
-                tree.links.new(nodes['mask_distance'].outputs['Value'], primary)
-        elif mode == 'IMAGE':
-            if 'mask_image' in nodes:
-                channel = layer.channel
-                output = nodes['mask_image'] if channel in {'Color', 'Alpha'} else nodes['mask_rgb']
-                tree.links.new(output.outputs[channel], primary)
-        else:
-            value = {'HEIGHT': nodes['mask_position'].outputs['Z'], 'SLOPE': slope,
-                     'NOISE': nodes['mask_noise'].outputs['Fac'],
-                     'ATTRIBUTE': nodes['mask_attribute'].outputs['Fac']}[mode]
-            tree.links.new(value, primary)
-        mapping = nodes['mask_range']
-        lower = min(layer.mask_min, layer.mask_max)
-        upper = max(layer.mask_min, layer.mask_max)
-        # A nonzero minimum interval avoids NaNs for equal endpoints. Falloff
-        # is a radius around the chosen threshold interval in mask units.
-        lower -= layer.falloff if mode in {'HEIGHT', 'SLOPE', 'NOISE'} else 0.
-        upper += layer.falloff if mode in {'HEIGHT', 'SLOPE', 'NOISE'} else 0.
-        mapping.inputs['From Min'].default_value = 0. if mode == 'FULL' else lower
-        mapping.inputs['From Max'].default_value = 1. if mode == 'FULL' else max(lower + 1e-6, upper)
+                _connect(tree, nodes['combine_masks'].inputs[1], socket)
+        signal = None
         if mode == 'DISTANCE':
-            mapping.inputs['From Min'].default_value = layer.radius
-            mapping.inputs['From Max'].default_value = layer.radius + max(.0001, layer.fade)
-        mapping.interpolation_type = layer.easing
-        inverted = (mode == 'DISTANCE') != (layer.invert and mode != 'FULL')
-        mask = nodes['mask_invert'].outputs[0] if inverted else mapping.outputs['Result']
-        # A regional stack already multiplies by its geometry mask at its output.
-        stack = stack_for(settings, zone)
-        solo = stack.solo_uid if zone != 'global' else ''
-        isolated = bool(solo and solo == layer.uid)
-        same_region = layer.combine == 'MULTIPLY' and layer.terrain_mask == source.get('region_attribute')
-        if 'ground_factor' in nodes:
-            full_soil = mode == 'FULL' and (layer.combine == 'NONE' or same_region)
-            nodes['ground_factor'].inputs[1].default_value = float(settings.fill_ground and (full_soil or isolated))
-        if layer.combine != 'NONE' and not same_region and 'combine_masks' in nodes:
-            combine = nodes['combine_masks']
-            combine.operation = layer.combine
-            tree.links.new(mask, combine.inputs[0])
-            mask = combine.outputs[0]
-        ready = ((mode != 'DISTANCE' or layer.center is not None) and
-                 (mode != 'IMAGE' or layer.mask_image is not None))
-        factor = nodes['layer_factor']
-        # Fill inside the existing regional mix only, including its displacement.
-        foundation = zone == 'rock' and not solo and layer.uid == rock_base
-        if isolated or foundation:
-            for link in list(factor.inputs[0].links):
-                tree.links.remove(link)
-            factor.inputs[0].default_value = 1.
-        else:
-            tree.links.new(mask, factor.inputs[0])
-        mixing = zone == 'global' or stack.enabled
-        if solo:
-            factor.inputs[1].default_value = float(mixing and isolated)
-        elif foundation:
-            factor.inputs[1].default_value = float(mixing)
-        else:
-            factor.inputs[1].default_value = layer.strength if mixing and layer.enabled and ready else 0.
+            signal = nodes['mask_distance'].outputs['Value']
+        elif mode == 'IMAGE':
+            output = nodes['mask_image'] if layer.channel in {'Color', 'Alpha'} else nodes['mask_rgb']
+            signal = output.outputs[layer.channel]
+        elif mode != 'FULL':
+            signal = {'HEIGHT': nodes['mask_position'].outputs['Z'], 'SLOPE': slope,
+                      'NOISE': nodes['mask_noise'].outputs['Fac'],
+                      'ATTRIBUTE': nodes['mask_attribute'].outputs['Fac']}[mode]
+        configure_mask(tree, nodes, layer, settings, zone, source.get('region_attribute'), rock_base, signal)
         if (switch and settings.preview_mask and settings.preview_zone == zone
                 and stack_for(settings, zone).active_index == slot):
-            coverage = nodes.get('ground_preview') or nodes.get('regional_factor', factor)
+            coverage = nodes.get('ground_preview') or nodes.get('regional_factor', nodes['layer_factor'])
             tree.links.new(coverage.outputs[0], shared['mask_preview'].inputs['Color'])
             switch.inputs[0].default_value = 1.
     obj.update_tag(refresh={'DATA'})
@@ -1616,7 +1632,21 @@ def _source_changed(self, context):
             stack = stack_for(obj.tsg_landscape, zone)
             if stack.solo_uid == self.uid and not self.material:
                 stack.solo_uid = ''
+        _sync_scatter(obj)
         queue_refresh(obj)
+
+
+def _sync_scatter(obj, uid=None):
+    from . import material_scatter
+    material_scatter.sync(obj, uid)
+
+
+def _mask_updated(self, context):
+    if self.id_data.session_uid in _restoring or not self.uid:
+        return
+    if self.scatter_group:
+        _sync_scatter(self.id_data, self.uid)
+    _controls_updated(self, context)
 
 
 def _visibility_changed(self, context):
@@ -1630,6 +1660,7 @@ def _visibility_changed(self, context):
             stack.solo_uid = ''
             break
     else:
+        _sync_scatter(self.id_data)
         _controls_updated(self, context)
     queue_refresh(self.id_data)
 
@@ -1641,6 +1672,8 @@ def _controls_updated(self, context):
     material = obj.active_material
     if isinstance(self, TSG_Custom_MaterialLayer) and not self.uid:
         return
+    if not isinstance(self, TSG_Custom_MaterialLayer):
+        _sync_scatter(obj)
     if material and material.get('tsg_layered') and material.get('tsg_custom_owner') == obj:
         if not any(other != obj and other.active_material == material for other in bpy.data.objects if other.type == 'MESH'):
             _update_nodes(obj, material)
@@ -1652,16 +1685,17 @@ def _allowed(self, material):
 
 class TSG_Custom_MaterialLayer(bpy.types.PropertyGroup):
     uid: StringProperty()
+    scatter_group: StringProperty(options={'HIDDEN'})
     material: PointerProperty(name='Material', type=bpy.types.Material, poll=_allowed, update=_source_changed)
     enabled: BoolProperty(name='Show Layer', default=True, update=_visibility_changed)
-    strength: FloatProperty(name='Mix Strength', default=1., min=0., max=1., update=_controls_updated)
+    strength: FloatProperty(name='Mix Strength', default=1., min=0., max=1., update=_mask_updated)
     projection: EnumProperty(name='Projection', items=(
         ('AUTO', 'Auto', 'Use triplanar mapping for Rock and the original mapping for other regions'),
         ('TRIPLANAR', 'Triplanar', 'Project tiling UV textures from three directions based on surface slope'),
         ('ORIGINAL', 'Original', 'Use the original mapping of the source material')),
         default='AUTO', update=_source_changed)
     rotation: FloatProperty(name='Rotation Z', subtype='ANGLE', update=_controls_updated)
-    noise_seed: IntProperty(name='Noise Seed', default=0, min=0, max=100000, update=_controls_updated)
+    noise_seed: IntProperty(name='Noise Seed', default=0, min=0, max=100000, update=_mask_updated)
     scale_x: FloatProperty(name='Scale X', description='Scale texture coordinates along X. Higher values make the pattern smaller', default=1., min=.0001, soft_max=20., update=_controls_updated)
     scale_y: FloatProperty(name='Scale Y', description='Scale texture coordinates along Y. Higher values make the pattern smaller', default=1., min=.0001, soft_max=20., update=_controls_updated)
     height_source: EnumProperty(name='Relief Source', items=(
@@ -1690,30 +1724,30 @@ class TSG_Custom_MaterialLayer(bpy.types.PropertyGroup):
     displacement_midlevel: FloatProperty(name='Displacement Midlevel', default=.5, min=0., max=1., update=_controls_updated)
     mask_mode: EnumProperty(name='Mask', items=(('FULL', 'Entire Surface', ''), ('HEIGHT', 'Height', 'Local surface height'), ('SLOPE', 'Slope', 'Surface angle in degrees'), ('NOISE', 'Noise', 'Irregular procedural mask'), ('ATTRIBUTE', 'Attribute / Vertex Group', 'Named attribute or painted vertex group'),
         ('DISTANCE', 'Distance from Object', 'In the selected object’s coordinate space'),
-        ('IMAGE', 'Image / RGBA', 'Use terrain UVs for the mask')), default='FULL', update=_controls_updated)
-    center: PointerProperty(type=bpy.types.Object, name='Center', update=_controls_updated)
-    planar: BoolProperty(name='Ignore Height', default=True, update=_controls_updated)
-    radius: FloatProperty(name='Radius', default=1., min=0., update=_controls_updated)
-    fade: FloatProperty(name='Transition Width', default=.5, min=.0001, update=_controls_updated)
-    mask_image: PointerProperty(type=bpy.types.Image, name='Image', update=_controls_updated)
+        ('IMAGE', 'Image / RGBA', 'Use terrain UVs for the mask')), default='FULL', update=_mask_updated)
+    center: PointerProperty(type=bpy.types.Object, name='Center', update=_mask_updated)
+    planar: BoolProperty(name='Ignore Height', default=True, update=_mask_updated)
+    radius: FloatProperty(name='Radius', default=1., min=0., update=_mask_updated)
+    fade: FloatProperty(name='Transition Width', default=.5, min=.0001, update=_mask_updated)
+    mask_image: PointerProperty(type=bpy.types.Image, name='Image', update=_mask_updated)
     channel: EnumProperty(name='Channel', items=[(name, label, '') for name, label in
-        [('Color','Brightness'), ('Red','R'), ('Green','G'), ('Blue','B'), ('Alpha','A')]], update=_controls_updated)
+        [('Color','Brightness'), ('Red','R'), ('Green','G'), ('Blue','B'), ('Alpha','A')]], update=_mask_updated)
     easing: EnumProperty(name='Transition', items=[
         ('SMOOTHSTEP', 'Smooth', ''), ('LINEAR', 'Linear', ''), ('SMOOTHERSTEP', 'Smoother', '')],
-        update=_controls_updated)
+        update=_mask_updated)
     combine: EnumProperty(name='Terrain Mask', items=[
         ('NONE', 'Unrestricted', ''), ('MULTIPLY', 'Intersect', 'A × B'),
         ('SUBTRACT', 'Subtract', 'A − B'), ('MAXIMUM', 'Union', 'Maximum of A and B')],
-        update=_controls_updated)
-    terrain_mask: EnumProperty(name='Region', items=TERRAIN_MASKS, update=_controls_updated)
-    mask_name: StringProperty(name='Mask Name', default='tsg_layer_lowlands', update=_controls_updated)
-    mask_min: FloatProperty(name='From', default=0., update=_controls_updated)
-    mask_max: FloatProperty(name='To', default=1., update=_controls_updated)
-    falloff: FloatProperty(name='Transition Margin', description='Extend the smooth transition by this amount in mask units. Attributes use the exact From and To limits', default=.1, min=0., soft_max=2., update=_controls_updated)
-    invert: BoolProperty(name='Invert Mask', default=False, update=_controls_updated)
-    noise_scale: FloatProperty(name='Noise Scale', default=2., min=.0001, soft_max=20., update=_controls_updated)
-    noise_detail: FloatProperty(name='Noise Detail', default=2., min=0., max=15., update=_controls_updated)
-    noise_amount: FloatProperty(name='Transition Irregularity', description='Add centered noise to the mask value before smoothing the transition', default=0., min=0., soft_max=1., update=_controls_updated)
+        update=_mask_updated)
+    terrain_mask: EnumProperty(name='Region', items=TERRAIN_MASKS, update=_mask_updated)
+    mask_name: StringProperty(name='Mask Name', default='tsg_layer_lowlands', update=_mask_updated)
+    mask_min: FloatProperty(name='From', default=0., update=_mask_updated)
+    mask_max: FloatProperty(name='To', default=1., update=_mask_updated)
+    falloff: FloatProperty(name='Transition Margin', description='Extend the smooth transition by this amount in mask units. Attributes use the exact From and To limits', default=.1, min=0., soft_max=2., update=_mask_updated)
+    invert: BoolProperty(name='Invert Mask', default=False, update=_mask_updated)
+    noise_scale: FloatProperty(name='Noise Scale', default=2., min=.0001, soft_max=20., update=_mask_updated)
+    noise_detail: FloatProperty(name='Noise Detail', default=2., min=0., max=15., update=_mask_updated)
+    noise_amount: FloatProperty(name='Transition Irregularity', description='Add centered noise to the mask value before smoothing the transition', default=0., min=0., soft_max=1., update=_mask_updated)
 
 
 # Apply explicitly to additions, not RNA defaults: old .blend files omit
@@ -1744,7 +1778,8 @@ class TSG_OT_custom_layer(bpy.types.Operator):
     bl_label = 'Edit custom material layers'
     bl_options = {'REGISTER', 'UNDO'}
     zone: EnumProperty(items=ZONE_ITEMS, default='global')
-    action: EnumProperty(items=[(key, key.title(), '') for key in ('ADD', 'REMOVE', 'UP', 'DOWN', 'COPY', 'PREVIEW', 'SOLO', 'DEFAULT_MASK', 'FIT_GROUND')])
+    index: IntProperty(default=-1, options={'SKIP_SAVE', 'HIDDEN'})
+    action: EnumProperty(items=[(key, key.title(), '') for key in ('ADD', 'REMOVE', 'UP', 'DOWN', 'COPY', 'PREVIEW', 'SOLO', 'DEFAULT_MASK', 'FIT_GROUND', 'SCATTER', 'UNLINK')])
 
     @classmethod
     def description(cls, context, properties):
@@ -1758,6 +1793,8 @@ class TSG_OT_custom_layer(bpy.types.Operator):
             'COPY': 'Duplicate the selected layer and its settings',
             'SOLO': 'Show only the selected material across the region without its internal mask. Click again to restore the blend',
             'PREVIEW': 'Toggle the selected layer’s mask preview',
+            'SCATTER': 'Create or select a live Geo-Scatter vertex group for this material mask',
+            'UNLINK': 'Remove the Geo-Scatter group and keep the material layer',
         }[properties.action]
 
     @classmethod
@@ -1770,6 +1807,27 @@ class TSG_OT_custom_layer(bpy.types.Operator):
         settings = stack_for(terrain, self.zone)
         layers = settings.layers
         index = settings.active_index
+        if self.action == 'SCATTER' and self.index >= 0:
+            index = self.index
+        if self.action in {'SCATTER', 'UNLINK', 'REMOVE'}:
+            if not 0 <= index < len(layers):
+                return {'CANCELLED'}
+            from . import material_scatter
+            layer = layers[index]
+            try:
+                if self.action == 'SCATTER':
+                    name = material_scatter.create(context.active_object, self.zone, layer)
+                    if settings.active_index != index:
+                        settings.active_index = index
+                    self.report({'INFO'}, 'Geo-Scatter mask: ' + name)
+                    return {'FINISHED'}
+                material_scatter.remove(context.active_object, layer.uid, layer.scatter_group)
+                layer.scatter_group = ''
+                if self.action == 'UNLINK':
+                    return {'FINISHED'}
+            except (ValueError, RuntimeError, KeyError) as exc:
+                self.report({'ERROR'}, str(exc))
+                return {'CANCELLED'}
         if self.action == 'FIT_GROUND':
             if self.zone != 'lowground' or not fit_lowground(context, context.active_object):
                 self.report({'WARNING'}, 'Terrain height data is missing. Set the height manually.')
@@ -1816,7 +1874,8 @@ class TSG_OT_custom_layer(bpy.types.Operator):
             return {'CANCELLED'}
         elif self.action == 'COPY':
             source = layers[index]
-            values = {key: getattr(source, key) for key in TSG_Custom_MaterialLayer.__annotations__ if key != 'uid'}
+            values = {key: getattr(source, key) for key in TSG_Custom_MaterialLayer.__annotations__
+                      if key not in {'uid', 'scatter_group'}}
             uses_seed = source.get('tsg_noise_4d', False)
             layer = layers.add()
             layer['tsg_noise_4d'] = uses_seed
@@ -1846,6 +1905,10 @@ class TSG_UL_custom_material_layers(bpy.types.UIList):
             row.label(text='', icon='SOLO_ON')
         row.prop(item, 'enabled', text='')
         row.label(text=item.material.name if item.material else 'Select a material', icon='MATERIAL')
+        if item.material:
+            op = row.operator('object.tsg_custom_layer', icon='GROUP_VERTEX', text='',
+                              depress=bool(item.scatter_group))
+            op.action, op.zone, op.index = 'SCATTER', self.list_id, index
 
 
 def draw_material_layers(body, obj, zone):
@@ -2014,6 +2077,16 @@ def draw_material_layers(body, obj, zone):
         op = preview.operator('object.tsg_custom_layer', icon='HIDE_OFF', depress=active,
                               text='End Mask Preview' if active else 'Preview Mask')
         op.action, op.zone = 'PREVIEW', zone
+        name = layer.scatter_group
+        row = box.row(align=True)
+        button = row.row(align=True)
+        button.enabled = bool(layer.material)
+        op = button.operator('object.tsg_custom_layer', icon='GROUP_VERTEX', depress=bool(name),
+                             text=name or 'Create Geo-Scatter Mask')
+        op.action, op.zone = 'SCATTER', zone
+        if name:
+            op = row.operator('object.tsg_custom_layer', icon='X', text='')
+            op.action, op.zone = 'UNLINK', zone
 ```
 
 ## dune_field.py
@@ -2261,7 +2334,9 @@ def attach(tree):
             elif target.label == axis + ' cell length' or parent.startswith(
                     ('Adaptive Terrain Topology', 'Slope Rounding')):
                 link(padded, port)
-            elif (target.get('tsg_relief_uid') or target.label in (axis + ' span', 'Normalize ' + axis)
+            # The base raster and its runoff cover the entire current grid.
+            # Leave their X/Y span divisors connected to the true Size inputs.
+            elif (target.get('tsg_relief_uid') or target.label == 'Normalize ' + axis
                   or (target.type == 'MATH' and target.operation == 'MULTIPLY'
                       and port == target.inputs[0] and not target.inputs[1].is_linked
                       and target.inputs[1].default_value == .5)
@@ -2304,9 +2379,54 @@ def attach(tree):
     link(clipped, crop.inputs['Position'])
     for port in mesh_targets:
         link(crop.outputs[0], port)
+    # The prebuilt template also handles the untouched base grid. Keep
+    # Blender's original corner UVs until the first anchored resize.
     for edge in list(grid.outputs['UV Map'].links):
         if edge.to_node.label == 'Terrain UV rotation':
-            link(uv.outputs[0], edge.to_socket)
+            mapping = node('GeometryNodeSwitch', 'Anchored mapping', 6)
+            mapping.input_type = 'VECTOR'
+            link(g[REFERENCE + 'X'], mapping.inputs['Switch'])
+            link(grid.outputs['UV Map'], mapping.inputs['False'])
+            link(uv.outputs[0], mapping.inputs['True'])
+            link(mapping.outputs[0], edge.to_socket)
+
+
+def _legacy_raster_links(tree):
+    """Only recognize the two stock links made by the old extent builder."""
+    for axis in 'XY':
+        anchor = tree.nodes.get(ANCHOR + axis)
+        if not anchor or anchor.type != 'SWITCH':
+            continue
+        source = anchor.inputs['False'].links
+        if not source or source[0].from_node.type != 'GROUP_INPUT' or source[0].from_socket.name != 'Size ' + axis:
+            continue
+        for edge in anchor.outputs[0].links:
+            node = edge.to_node
+            if (node.label == axis + ' span' and node.type == 'MATH'
+                    and node.operation == 'DIVIDE' and edge.to_socket == node.inputs[1]):
+                yield source[0].from_socket, edge.to_socket
+
+
+def needs_raster_fit(tree):
+    return next(_legacy_raster_links(tree), None) is not None
+
+
+def fit_raster(mod):
+    """Upgrade an existing landscape on explicit raster use, never on file load."""
+    original = mod.node_group
+    if not needs_raster_fit(original):
+        return
+    tree = original.copy() if original.users > 1 or original.library else original
+    try:
+        for size, divisor in list(_legacy_raster_links(tree)):
+            tree.links.new(size, divisor)
+        if tree != original:
+            mod.node_group = tree
+        mod.id_data.update_tag()
+    except Exception:
+        if tree != original and not tree.users:
+            bpy.data.node_groups.remove(tree)
+        raise
 
 
 def _inputs(mod):
@@ -2391,6 +2511,23 @@ def _reset_pitch(settings, inputs, axis):
             del settings[prefix + axis]
 
 
+def apply_grid(obj, mod, size, vertices):
+    """Start a new pattern at the preset size, even after extending the previous one."""
+    settings = obj.tsg_extent
+    if not settings.extend:
+        settings.extend = True
+    if not settings.auto_vertices:
+        settings.auto_vertices = True
+    inputs = _inputs(mod)
+    for axis in 'XY':
+        _reset_pitch(settings, inputs, axis)
+        if REFERENCE + axis in inputs:
+            inputs[REFERENCE + axis].value = 0.
+        inputs['Size ' + axis].value = size
+        inputs['Vertices ' + axis].value = vertices
+    obj.update_tag()
+
+
 def _vertices(settings, axis, value):
     mod = _modifier(settings)
     if mod:
@@ -2462,7 +2599,7 @@ import numpy as np
 from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper
 
-from . import operators
+from . import operators, extent
 
 
 def noise(x, y, cells, lattice):
@@ -2647,6 +2784,7 @@ def generate(obj, activate):
             flow = pack('Terrain Runoff', runoff) if runoff is not None else None
             if flow:
                 img['tsg_runoff'] = flow
+            extent.fit_raster(mod)
             operators.set_input(mod, 'Heightmap Image', img)
             if supports_flow:
                 operators.set_input(mod, 'Runoff Image', flow)
@@ -2702,6 +2840,28 @@ class TSG_PG_heightmap(bpy.types.PropertyGroup):
     valleys: FloatProperty(name='Valley depth', default=3, min=0, max=5000, unit='LENGTH', update=refresh)
     resolution: EnumProperty(name='Map size', items=[(str(s), f'{s} × {s}', '') for s in
                             (256, 512, 1024, 2048)], default='512', update=refresh)
+
+
+class TSG_OT_fit_heightmap(bpy.types.Operator):
+    bl_idname = 'object.tsg_fit_heightmap'
+    bl_label = 'Fit Heightmap to Terrain'
+    bl_description = 'Map the current image and runoff over the full terrain without regenerating the image'
+    bl_options = {'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        mod = operators.modifier(obj)
+        return bool(mod and obj.is_editable and extent.needs_raster_fit(mod.node_group)
+                    and operators.socket(mod, 'Heightmap Image').value)
+
+    def execute(self, context):
+        try:
+            extent.fit_raster(operators.modifier(context.active_object))
+        except (ValueError, RuntimeError, TypeError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        return {'FINISHED'}
 
 
 class TSG_OT_generate_heightmap(bpy.types.Operator):
@@ -2841,7 +3001,9 @@ class TSG_OT_export_final_heightmap(bpy.types.Operator, ExportHelper):
         path = Path(bpy.path.abspath(bpy.path.ensure_ext(self.filepath, '.png')))
         temporary = None
         try:
-            raster, metadata = final_elevations(context.active_object, int(self.resolution), context)
+            from . import preview
+            with preview.render_grid(context.active_object):
+                raster, metadata = final_elevations(context.active_object, int(self.resolution), context)
             with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
                 temporary = Path(handle.name)
                 handle.write(encode_png(raster, metadata))
@@ -2856,7 +3018,7 @@ class TSG_OT_export_final_heightmap(bpy.types.Operator, ExportHelper):
         return {'FINISHED'}
 
 
-CLASSES = (TSG_PG_heightmap, TSG_OT_generate_heightmap, TSG_OT_export_heightmap, TSG_OT_export_final_heightmap)
+CLASSES = (TSG_PG_heightmap, TSG_OT_fit_heightmap, TSG_OT_generate_heightmap, TSG_OT_export_heightmap, TSG_OT_export_final_heightmap)
 ```
 
 ## landscape_masks.py
@@ -4181,7 +4343,8 @@ EXTRA = {'rock': ('fill_rock',), 'low': ('fill_ground',), 'outcrop': ('outcrop_t
          'global': ('surface_method',)}
 GROUND = ('lowground_height','lowground_fade','lowground_slope','lowground_slope_fade')
 MIX = {'rock': lm.ROCK_MIX_CONTROLS, 'road': lm.ROAD_MIX_CONTROLS}
-LAYER_KEYS = tuple(cm.TSG_Custom_MaterialLayer.__annotations__)
+# Vertex group names belong to the terrain, not to the reusable material set.
+LAYER_KEYS = tuple(k for k in cm.TSG_Custom_MaterialLayer.__annotations__ if k != 'scatter_group')
 
 
 def directory(create=False):
@@ -4199,13 +4362,17 @@ def names():
         return []
 
 
-def file_for(name, create=False):
+def validate_name(name):
     name=name.strip()
     if (not name or name.startswith('.') or name.endswith('.') or len(name)>70
         or re.search(r'[<>:"/\\|?*\x00-\x1f]',name)
         or re.fullmatch(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]',name.split('.')[0],re.I)):
         raise ValueError('Use a name of up to 70 characters without slashes.')
-    path=directory(create)/(name+EXT)
+    return name
+
+
+def file_for(name, create=False):
+    path=directory(create)/(validate_name(name)+EXT)
     if path.is_symlink():
         raise ValueError('A symbolic link cannot be used as a preset.')
     return path
@@ -4435,6 +4602,8 @@ def restore_set(context,data,scope,transitions,notices):
     preview=s.preview_mask
     method=s.surface_method
     before=snapshot(obj)
+    masks = {layer.uid: layer.scatter_group for zone, _, layer in cm.all_layers(s)
+             if zone in data and layer.scatter_group}
     if scope not in ('all','water'):
         entry=data[scope]
         if not any(entry['props'][k] for k in SLOTS[scope]) and not any(
@@ -4459,6 +4628,9 @@ def restore_set(context,data,scope,transitions,notices):
         obj.update_tag(refresh={'OBJECT','DATA'})
     except Exception:
         assign(obj,{k:before[k] for k in data},True,set(),rollback=True)
+        for _, _, layer in cm.all_layers(s):
+            if layer.uid in masks:
+                layer.scatter_group = masks[layer.uid]
         s.surface_method=method
         s.previous_surface=previous
         if original_link:
@@ -4469,6 +4641,10 @@ def restore_set(context,data,scope,transitions,notices):
         s.preview_mask=preview
         obj.update_tag(refresh={'OBJECT','DATA'})
         raise
+    if masks:
+        from . import material_scatter
+        for uid, name in masks.items():
+            material_scatter.remove(obj, uid, name)
     if scope!='water' and vegetation.preview_name(mod):
         vegetation.stop_preview(obj)
 
@@ -4647,6 +4823,247 @@ def unregister_properties():
 
 
 CLASSES=(TSG_OT_material_set_files,TSG_OT_apply_material_set,TSG_MT_material_sets,TSG_PT_material_sets)
+```
+
+## material_scatter.py
+
+```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Live vertex weights for individual Custom Materials previews."""
+import bpy
+
+from . import custom_materials as cm, operators, terrain_layers
+
+KEY = 'tsg_material_scatter'
+PREFIX = 'GeoScatter_Mat_'
+TITLES = {'rock': 'Rock', 'beach': 'Beach', 'low': 'Lowlands', 'lowground': 'LowGround',
+          'high': 'Highlands', 'global': 'Global'}
+
+
+def _build(tree, zone):
+    """Sample the material's inputs at displaced vertices, before joining water."""
+    for direction in ('INPUT', 'OUTPUT'):
+        tree.interface.new_socket(name='Geometry', in_out=direction, socket_type='NodeSocketGeometry')
+    link = tree.links.new
+
+    def node(kind, role):
+        return cm._node(tree, kind, role, label=role.replace('_', ' ').title())
+
+    def attribute(role, name, kind='FLOAT'):
+        n = node('GeometryNodeInputNamedAttribute', role)
+        n.data_type = kind
+        n.inputs['Name'].default_value = name
+        return n.outputs['Attribute']
+
+    source = node('NodeGroupInput', 'surface')
+    result = node('NodeGroupOutput', 'output')
+    position = node('GeometryNodeInputPosition', 'position').outputs[0]
+    normal = node('GeometryNodeInputNormal', 'normal')
+    split = node('ShaderNodeSeparateXYZ', 'direction')
+    link(normal.outputs[0], split.inputs[0])
+    absolute = cm._math(tree, 'ABSOLUTE', 'slope_abs', -1, split.outputs['Z'])
+    clamp = cm._math(tree, 'MINIMUM', 'slope_clamp', -1, absolute.outputs[0], 1.)
+    angle = cm._math(tree, 'ARCCOSINE', 'slope_angle', -1, clamp.outputs[0])
+    cm._math(tree, 'DEGREES', 'slope_degrees', -1, angle.outputs[0])
+
+    # Relative transforms include the terrain transform, rotation and non-uniform scale.
+    center = node('GeometryNodeObjectInfo', 'center')
+    center.transform_space = 'RELATIVE'
+    inverse = node('FunctionNodeInvertMatrix', 'inverse')
+    link(center.outputs['Transform'], inverse.inputs[0])
+    local = node('FunctionNodeTransformPoint', 'relative_position')
+    link(position, local.inputs['Vector'])
+    link(inverse.outputs[0], local.inputs['Transform'])
+    axes = node('ShaderNodeVectorMath', 'mask_axes')
+    axes.operation = 'MULTIPLY'
+    link(local.outputs[0], axes.inputs[0])
+    distance = node('ShaderNodeVectorMath', 'mask_distance')
+    distance.operation = 'LENGTH'
+    link(axes.outputs[0], distance.inputs[0])
+
+    image = node('GeometryNodeImageTexture', 'mask_image')
+    image.extension = 'EXTEND'
+    link(attribute('uv', 'UVMap', 'FLOAT_VECTOR'), image.inputs['Vector'])
+    channels = node('FunctionNodeSeparateColor', 'mask_rgb')
+    link(image.outputs['Color'], channels.inputs['Color'])
+    brightness = node('ShaderNodeVectorMath', 'brightness')
+    brightness.operation = 'DOT_PRODUCT'
+    brightness.inputs[1].default_value = (.2126, .7152, .0722)
+    link(image.outputs['Color'], brightness.inputs[0])
+    attribute('mask_attribute', '')
+    terrain = attribute('terrain_mask', '')
+    lowground = cm.lowground_graph(tree)
+    value = cm.mask_curve(tree, -1, position, terrain)
+    if zone != 'global':
+        region = lowground if zone == 'lowground' else attribute('region', cm.ZONE_MASK[zone])
+        regional = cm._math(tree, 'MULTIPLY', 'regional_factor', -1, value, region)
+        if zone == 'low':
+            base = cm._math(tree, 'MULTIPLY', 'ground_factor', -1, value, 0.)
+            regional = cm._math(tree, 'MAXIMUM', 'ground_preview', -1, regional.outputs[0], base.outputs[0])
+        value = regional.outputs[0]
+    limit = node('ShaderNodeClamp', 'weights')
+    link(value, limit.inputs['Value'])
+    store = node('GeometryNodeStoreNamedAttribute', 'store')
+    store.data_type, store.domain = 'FLOAT', 'POINT'
+    link(source.outputs[0], store.inputs['Geometry'])
+    link(limit.outputs[0], store.inputs['Value'])
+    link(store.outputs['Geometry'], result.inputs[0])
+
+    # Keep the optional sources readable when inspecting the generated graph.
+    nodes = cm._roles(tree, -1)
+    columns = (
+        ('normal', 'center', 'position', 'uv'),
+        ('direction', 'inverse', 'mask_position', 'mask_noise', 'mask_image'),
+        ('slope_abs', 'relative_position', 'noise_center', 'mask_rgb', 'brightness'),
+        ('slope_clamp', 'mask_axes', 'noise_amount', 'mask_attribute'),
+        ('slope_angle', 'mask_distance'), ('slope_degrees',),
+        ('mask_primary', 'terrain_mask'), ('mask_range',), ('mask_invert',),
+        ('combine_masks', 'region'), ('layer_factor',), ('regional_factor', 'ground_factor'),
+        ('ground_preview',), ('weights', 'surface'), ('store',), ('output',),
+    )
+    for col, roles in enumerate(columns):
+        y = 1600
+        for role in roles:
+            if role in nodes:
+                nodes[role].location = (col * 230 - 3000, y)
+                y -= 600 if role in {'mask_noise', 'mask_image'} else 360
+
+
+def _configure(tree, settings, zone, layer, name):
+    nodes = cm._roles(tree, -1)
+    mode = layer.mask_mode
+    nodes['store'].inputs['Name'].default_value = name
+    nodes['center'].inputs['Object'].default_value = layer.center if mode == 'DISTANCE' else None
+    nodes['mask_axes'].inputs[1].default_value = (1., 1., 0. if layer.planar else 1.)
+    nodes['mask_image'].inputs['Image'].default_value = layer.mask_image if mode == 'IMAGE' else None
+    nodes['mask_attribute'].inputs['Name'].default_value = layer.mask_name
+    nodes['terrain_mask'].inputs['Name'].default_value = layer.terrain_mask
+    cm.update_lowground(nodes, settings)
+    terrain = nodes['lg_region'] if layer.terrain_mask == cm.LOWGROUND else nodes['terrain_mask']
+    cm._connect(tree, nodes['combine_masks'].inputs[1], terrain.outputs[0])
+    if mode == 'IMAGE':
+        if layer.channel == 'Color':
+            signal = nodes['brightness'].outputs['Value']
+        elif layer.channel == 'Alpha':
+            signal = nodes['mask_image'].outputs['Alpha']
+        else:
+            signal = nodes['mask_rgb'].outputs[layer.channel]
+    else:
+        signal = {'FULL': None, 'HEIGHT': nodes['mask_position'].outputs['Z'],
+                  'SLOPE': nodes['slope_degrees'].outputs[0], 'NOISE': nodes['mask_noise'].outputs['Fac'],
+                  'ATTRIBUTE': nodes['mask_attribute'].outputs['Attribute'],
+                  'DISTANCE': nodes['mask_distance'].outputs['Value']}[mode]
+    first = next((item.uid for item in settings.low_stack.layers if item.material), None)
+    underlay = not settings.ground and not settings.low and first == layer.uid
+    rock = next((item.uid for item in settings.rock_stack.layers
+                 if item.enabled and item.material), None) if settings.fill_rock else None
+    cm.configure_mask(tree, nodes, layer, settings, zone, cm.ZONE_MASK.get(zone),
+                      rock, signal, underlay=underlay)
+
+
+def _node(tree, uid):
+    node = tree.nodes.get(KEY + uid)
+    if node and node.get(KEY) == uid and node.type == 'GROUP':
+        return node
+    return next((n for n in tree.nodes if n.get(KEY) == uid and n.type == 'GROUP'), None)
+
+
+def _refresh(node, settings, zone, layer):
+    graph = node.node_tree
+    if graph.users > 1 or graph.library:
+        graph = node.node_tree = graph.copy()
+    _configure(graph, settings, zone, layer, layer.scatter_group)
+
+
+def sync(obj, uid=None):
+    """Control callbacks can change the active layer and its siblings (Solo/base)."""
+    settings = obj.tsg_landscape
+    linked = [(zone, layer) for zone, _, layer in cm.all_layers(settings)
+              if layer.scatter_group and (uid is None or uid == layer.uid)]
+    if not linked or not obj.is_editable or not operators.modifier(obj):
+        return
+    tree = terrain_layers._private_tree(obj)
+    for zone, layer in linked:
+        node = _node(tree, layer.uid)
+        if node:
+            _refresh(node, settings, zone, layer)
+    obj.update_tag()
+
+
+def create(obj, zone, layer):
+    if not layer.material or not layer.uid:
+        raise ValueError('Choose a material for this layer first.')
+    tree = terrain_layers._private_tree(obj)
+    node = _node(tree, layer.uid)
+    group = obj.vertex_groups.get(layer.scatter_group) if layer.scatter_group else None
+    if node and group:
+        _refresh(node, obj.tsg_landscape, zone, layer)
+        obj.vertex_groups.active_index = group.index
+        return group.name
+    target = next((n for n in tree.nodes if n.type == 'SET_SHADE_SMOOTH'
+                   and n.label == 'Smooth normals'), None)
+    if not target or not target.inputs['Geometry'].is_linked:
+        raise ValueError('The terrain surface is disconnected. Check the Smooth normals node.')
+    port = target.inputs['Geometry']
+    source = port.links[0].from_socket
+    created = group is None
+    if created:
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+        title = '_'.join(layer.material.name.split())
+        group = obj.vertex_groups.new(name=layer.scatter_group or PREFIX + TITLES[zone] + '_' + title)
+    graph = None
+    added = None
+    try:
+        if not node:
+            graph = bpy.data.node_groups.new('TSG • ' + group.name, 'GeometryNodeTree')
+            _build(graph, zone)
+            _configure(graph, obj.tsg_landscape, zone, layer, group.name)
+            added = tree.nodes.new('GeometryNodeGroup')
+            added.node_tree = graph
+            added.name = KEY + layer.uid
+            added[KEY] = layer.uid
+            added.label = group.name
+            added.location = (source.node.location.x + 260 if source.node.get(KEY) else -1100, 8900)
+            tree.links.new(source, added.inputs['Geometry'])
+            tree.links.new(added.outputs['Geometry'], port)
+        else:
+            _refresh(node, obj.tsg_landscape, zone, layer)
+        layer.scatter_group = group.name
+        obj.vertex_groups.active_index = group.index
+        obj.update_tag()
+        return group.name
+    except Exception:
+        if added:
+            tree.nodes.remove(added)
+            tree.links.new(source, port)
+        if graph and not graph.users:
+            bpy.data.node_groups.remove(graph)
+        if created:
+            obj.vertex_groups.remove(group)
+        raise
+
+
+def remove(obj, uid, name):
+    if not name:
+        return
+    tree = terrain_layers._private_tree(obj)
+    node = _node(tree, uid)
+    if node:
+        port = node.inputs['Geometry']
+        if not port.is_linked and node.outputs['Geometry'].is_linked:
+            raise ValueError('Reconnect the material mask input before removing it.')
+        for link in list(node.outputs['Geometry'].links):
+            tree.links.new(port.links[0].from_socket, link.to_socket)
+        graph = node.node_tree
+        tree.nodes.remove(node)
+        if graph and not graph.users and not graph.library:
+            bpy.data.node_groups.remove(graph)
+    if name.startswith(PREFIX) and name in obj.vertex_groups and not obj.data.vertices:
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+        obj.vertex_groups.remove(obj.vertex_groups[name])
+    obj.update_tag()
 ```
 
 ## materials.py
@@ -4940,7 +5357,9 @@ def convert(context, original, mode, levels, hide_source):
     selected = list(context.selected_objects)
     visibility = original.hide_get(), original.hide_render
     try:
-        mesh = ops._mesh_before_adaptive(original, context, adaptive)
+        from . import preview
+        with preview.render_grid(original):
+            mesh = ops._mesh_before_adaptive(original, context, adaptive)
         if not mesh.polygons:
             raise ValueError('The terrain has no faces.')
         obj = bpy.data.objects.new(original.name + ' Mesh', mesh)
@@ -4986,7 +5405,9 @@ def convert(context, original, mode, levels, hide_source):
         legacy = tuple(n for n in ops.LEGACY_MASKS if original.vertex_groups.get(n) is not None)
         layers = (layer.scatter_group for layer in original.tsg_relief.layers
                   if layer.scatter_group and original.vertex_groups.get(layer.scatter_group))
-        _weights(obj, original, (*ops.MASK_NAMES, *legacy, *layers))
+        materials = (layer.scatter_group for _, _, layer in custom.all_layers(original.tsg_landscape)
+                     if layer.scatter_group and original.vertex_groups.get(layer.scatter_group))
+        _weights(obj, original, (*ops.MASK_NAMES, *legacy, *layers, *materials))
         if mode in {'ADAPTIVE', 'KEEP'} and adaptive:
             ops._copy_adaptive(adaptive, obj)
             obj['tsg_adaptive_uid'] = obj.modifiers[-1].persistent_uid
@@ -5389,7 +5810,7 @@ SOCKETS = [
  ('Offset','NodeSocketFloat',0.,-1000.,1000.), ('Ridges','NodeSocketFloat',.65,0.,1.),
  ('Style Intensity','NodeSocketFloat',.65,0.,1.), ('Island','NodeSocketFloat',presets.MOUNTAINS['Island'],0.,1.),
  ('Coast Irregularity','NodeSocketFloat',.35,0.,1.),
- ('Terraces','NodeSocketFloat',0.,0.,1.), ('Terrace Step','NodeSocketFloat',1.,.05,100.),
+ ('Terraces','NodeSocketFloat',0.,0.,1.), ('Terrace Step','NodeSocketFloat',1.,0.,100.),
  ('Erosion Detail','NodeSocketFloat',.24,0.,2.), ('Smooth','NodeSocketFloat',.2,0.,1.),
  ('Clamp Min','NodeSocketFloat',-12.,-10000.,10000.), ('Clamp Max','NodeSocketFloat',15.,-10000.,10000.),
  ('Style Index','NodeSocketInt',0,0,2), ('Material','NodeSocketMaterial',None,None,None),
@@ -5622,8 +6043,13 @@ def create_group() -> bpy.types.NodeTree:
     uneven=math('ADD',radius,math('MULTIPLY',centered,inp.outputs['Coast Irregularity'],x=0,y=-1600),x=100,y=-1600)
     link(uneven,fall.inputs['Value']); fall.inputs['From Min'].default_value=.2; fall.inputs['From Max'].default_value=1.; fall.inputs['To Min'].default_value=1.; fall.inputs['To Max'].default_value=0.
     island=mix(1.,fall.outputs['Result'],inp.outputs['Island'],400,-1400); h=math('MULTIPLY',h,island,x=600,y=350)
-    step=inp.outputs['Terrace Step']; terr=math('MULTIPLY',math('FLOOR',math('DIVIDE',h,step,x=600,y=100),x=800,y=100),step,x=1000,y=100)
-    h=mix(h,terr,inp.outputs['Terraces'],900,350)
+    # A zero step disables terraces, even if the strength is raised later.
+    raw_step=inp.outputs['Terrace Step']
+    step=math('MAXIMUM',raw_step,.0001,x=400,y=100)
+    enabled=math('GREATER_THAN',raw_step,0.,x=400,y=-100)
+    strength=math('MULTIPLY',inp.outputs['Terraces'],enabled,x=600,y=-100)
+    terr=math('MULTIPLY',math('FLOOR',math('DIVIDE',h,step,x=600,y=100),x=800,y=100),step,x=1000,y=100)
+    h=mix(h,terr,strength,900,350)
     h=math('ADD',h,inp.outputs['Offset'],x=1100,y=350)
     h=math('MINIMUM',math('MAXIMUM',h,inp.outputs['Clamp Min'],x=1250,y=350),inp.outputs['Clamp Max'],x=1400,y=350)
     blur=node('GeometryNodeBlurAttribute','Smooth main height',1450,-100); blur.data_type='FLOAT'; blur.inputs['Iterations'].default_value=4
@@ -5903,7 +6329,8 @@ class TSG_OT_generate(bpy.types.Operator):
             for item in context.selected_objects: item.select_set(False)
             obj.select_set(True); context.view_layer.objects.active=obj
             ensure_scatter_groups(obj)
-            group=nodes_builder.create_group(); group['tsg_generator']=True; group['tsg_version']=GENERATOR_VERSION; mod=obj.modifiers.new('Terrain Geometry','NODES'); mod.node_group=group
+            from . import template
+            group=template.create(); group['tsg_generator']=True; group['tsg_version']=GENERATOR_VERSION; mod=obj.modifiers.new('Terrain Geometry','NODES'); mod.node_group=group
             if self.dunes:
                 obj.name = 'Dune Field'
                 for axis in 'XY':
@@ -5938,6 +6365,9 @@ class TSG_OT_preset(bpy.types.Operator):
         try:
             obj = context.active_object
             apply_recipe(obj, self.choice, keep_surface=obj.tsg_landscape.keep_preset_surface)
+            if self.choice in presets.PRESET_GRIDS:
+                from . import extent
+                extent.apply_grid(obj, modifier(obj), *presets.PRESET_GRIDS[self.choice])
             self.report({'INFO'}, 'Terrain preset applied')
             return {'FINISHED'}
         except Exception as exc: self.report({'ERROR'},str(exc)); return {'CANCELLED'}
@@ -6140,6 +6570,8 @@ def rebuild_layers(context, *, mix=None):
                   or (old and old.get('tsg_outcrop_surface')))
     composite, notices = layer_materials.build(context, settings, with_outcrop=rock_active)
     try:
+        # A new Ground or Lowlands base can change the first layer's coverage.
+        custom_materials._sync_scatter(obj)
         if any(custom_materials._project(layer, zone)
                for zone, _, layer in custom_materials.all_layers(settings) if layer.material):
             from . import triplanar
@@ -6371,7 +6803,10 @@ class TSG_OT_load_heightmap(bpy.types.Operator, ImportHelper):
                     raise ValueError('Image has no readable pixel data')
                 img.colorspace_settings.name = 'Non-Color'
                 img['tsg_elevation_source'] = True
-            set_input(modifier(context.active_object), 'Heightmap Image', img)
+            from . import extent
+            mod = modifier(context.active_object)
+            extent.fit_raster(mod)
+            set_input(mod, 'Heightmap Image', img)
             context.active_object.update_tag()
             self.report({'INFO'}, f'Heightmap loaded: {img.name}')
             return {'FINISHED'}
@@ -6626,7 +7061,7 @@ def sample(tree: bpy.types.GeometryNodeTree, controls, new, calc, *, with_validi
 import bpy
 import numpy as np
 from bpy.props import EnumProperty
-from . import nodes_builder, operators, paint_masks, road_tools
+from . import nodes_builder, operators, paint_masks, road_tools, performance
 
 
 def guide_of(terrain):
@@ -6660,7 +7095,9 @@ def terrain_heights(context, terrain):
             value = getattr(original.properties.inputs, identifier).value
             if isinstance(value, bpy.types.ID):
                 value = value.original
-            if name == 'Show Water':
+            if name in (performance.VIEW, performance.EDIT):
+                value = 100
+            elif name in ('Show Water', 'Adaptive Terrain Topology'):
                 value = False
             elif name == 'Paint Guide':
                 value = None
@@ -6992,11 +7429,83 @@ class TSG_OT_import_pbr(bpy.types.Operator, ImportHelper):
             return {'CANCELLED'}
 ```
 
+## performance.py
+
+```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Independent viewport and render grids. The base lattice remains editable."""
+
+import bpy
+
+from . import dune_field, extent
+
+VIEW = 'Viewport Resolution'
+RENDER = 'Render Resolution'
+EDIT = 'TSG Editing Percent'
+LIMIT = dune_field.MAX_RESOLUTION
+
+
+def attach(tree):
+    """Route all index arithmetic through the same counts as the actual grid."""
+    if not tree.nodes.get(extent.ANCHOR + 'X'):
+        extent.attach(tree)
+    ctrl = next(n for n in tree.nodes if n.type == 'GROUP_INPUT' and 'Vertices X' in n.outputs)
+    for name, high in ((VIEW, 200), (RENDER, 200), (EDIT, 100)):
+        port = tree.interface.new_socket(name=name, in_out='INPUT', socket_type='NodeSocketInt')
+        port.min_value, port.max_value = 10, high
+        port.default_value = 100
+        port.subtype = 'PERCENTAGE'
+        port.hide_in_modifier = name == EDIT
+
+    g = ctrl.outputs
+    link = tree.links.new
+    frame = tree.nodes.new('NodeFrame')
+    frame.label = 'Performance • viewport and render grids'
+    frame.location = (-4600, 4900)
+    rows = {}
+
+    def node(kind, label, col):
+        n = tree.nodes.new(kind)
+        n.parent, n.label = frame, label
+        n.location = (220 * col, -240 * rows.get(col, 0))
+        rows[col] = rows.get(col, 0) + 1
+        return n
+
+    def math(op, x, y, label, col):
+        n = node('ShaderNodeMath', label, col)
+        n.operation = op
+        link(x, n.inputs[0])
+        if isinstance(y, (int, float)):
+            n.inputs[1].default_value = y
+        elif y is not None:
+            link(y, n.inputs[1])
+        return n.outputs[0]
+
+    view = node('GeometryNodeIsViewport', 'Viewport only', 0)
+    edit = math('MULTIPLY', g[VIEW], g[EDIT], 'Interactive scale', 0)
+    switch = node('GeometryNodeSwitch', 'Resolution percent', 2)
+    switch.input_type = 'FLOAT'
+    link(view.outputs[0], switch.inputs['Switch'])
+    link(g[RENDER], switch.inputs['False'])
+    link(math('DIVIDE', edit, 100, 'Viewport percent', 1), switch.inputs['True'])
+    for axis in 'XY':
+        base = g['Vertices ' + axis]
+        targets = [edge.to_socket for edge in base.links]
+        value = math('MULTIPLY', base, switch.outputs[0], 'Scale ' + axis, 3)
+        value = math('DIVIDE', value, 100, 'Vertices ' + axis, 4)
+        value = math('ROUND', value, None, 'Integer count ' + axis, 5)
+        value = math('MAXIMUM', value, 2, 'Minimum ' + axis, 6)
+        value = math('MINIMUM', value, LIMIT, 'Maximum ' + axis, 7)
+        for dest in targets:
+            link(value, dest)
+    tree['tsg_performance'] = 1
+```
+
 ## presets.py
 
 ```python
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Style recipes. Dimensions are deliberately omitted, so edits are retained."""
+"""Style recipes and starting grids for the Styles & Presets menu."""
 from math import radians
 from . import dune_field
 
@@ -7014,25 +7523,42 @@ STYLE_INDEX = {'REALISTIC': 0, 'DESERT': 1, 'SCIFI': 2}
 DEFAULT = {'REALISTIC': 'MOUNTAINS', 'DESERT': 'DUNES', 'SCIFI': 'PLATEAUS'}
 DEFAULT_SIZE = 40.
 DEFAULT_VERTICES = 240
-MOUNTAINS = {'Scale': .021, 'Height': 7., 'Detail': 5., 'Ridges': .65, 'Island': .19,
+# Side length in metres and vertex count per axis. Dune Field uses the current grid.
+DEFAULT_GRID = (DEFAULT_SIZE, DEFAULT_VERTICES)
+PRESET_GRIDS = {
+    'MOUNTAINS': DEFAULT_GRID, 'HILLS': DEFAULT_GRID, 'ISLANDS': DEFAULT_GRID, 'MESAS': DEFAULT_GRID,
+    'ALPINE_SCREE': (90., 540), 'BASALT_COAST': (90., 540), 'OCHRE_BADLANDS': (60., 62),
+}
+MOUNTAINS = {'Scale': .021, 'Height': 15.49, 'Detail': 5., 'Ridges': .65, 'Island': .19,
              'Erosion Detail': .24, 'Terraces': 0., 'Style Intensity': .65}
 RECIPES = {
     dune_field.PRESET: ('DESERT', {**dune_field.DEFAULTS, 'Seed': 0., 'Scale': .12,
         'Island': 0., 'Smooth': 0., 'Erosion Detail': 0., 'Clamp Min': -1000., 'Clamp Max': 1000.}),
     'MOUNTAINS': ('REALISTIC', MOUNTAINS),
-    'HILLS': ('REALISTIC', {'Scale': .09, 'Height': 3.5, 'Detail': 3., 'Ridges': .12, 'Island': 0., 'Erosion Detail': .08, 'Terraces': 0., 'Style Intensity': .3}),
-    'ISLANDS': ('REALISTIC', {'Scale': .11, 'Height': 6., 'Detail': 4., 'Ridges': .4, 'Island': 1., 'Erosion Detail': .18, 'Terraces': 0., 'Style Intensity': .55, 'Show Water': True, 'Water Level': .18}),
+    'HILLS': ('REALISTIC', {'Height': 6.5, 'Scale': .05, 'Detail': 2.57, 'Roughness': .86,
+        'Lacunarity': 1.52, 'Warp': .08, 'Ridges': 0., 'Island': 0., 'Erosion Detail': .08,
+        'Style Intensity': .3}),
+    'ISLANDS': ('REALISTIC', {'Height': 12.95, 'Scale': .03, 'Detail': 5.9, 'Roughness': .63,
+        'Lacunarity': 1.73, 'Warp': 0., 'Ridges': .4, 'Island': 1., 'Coast Irregularity': .64,
+        'Terrace Step': 0., 'Erosion Detail': .18, 'Smooth': .98, 'Style Intensity': .55,
+        'Show Water': True, 'Water Level': .18}),
     'DUNES': ('DESERT', {'Scale': .075, 'Height': 3.8, 'Detail': 2., 'Ridges': .0, 'Island': 0., 'Erosion Detail': .02, 'Terraces': 0., 'Style Intensity': .04, 'Warp': .7, 'Dune Realism': 1., 'Dune Bend': 1.8, 'Dune Asymmetry': .64, 'Dune Sharpness': 1.1}),
-    'MESAS': ('DESERT', {'Scale': .095, 'Height': 7., 'Detail': 3., 'Ridges': .25, 'Island': 0., 'Erosion Detail': .2, 'Terraces': .4, 'Style Intensity': .95}),
+    'MESAS': ('DESERT', {'Height': 7.31, 'Scale': .035, 'Detail': 3., 'Lacunarity': 1.91,
+        'Warp': 18.34, 'Ridges': .25, 'Island': 0., 'Coast Irregularity': .29, 'Terraces': .23,
+        'Terrace Step': .49, 'Erosion Detail': 2., 'Smooth': 1., 'Style Intensity': .95}),
     'PLATEAUS': ('SCIFI', {'Scale': .12, 'Height': 5., 'Detail': 2., 'Ridges': .2, 'Island': 0., 'Erosion Detail': .05, 'Terraces': .8, 'Style Intensity': .25}),
     'CRATERS': ('SCIFI', {'Scale': .11, 'Height': 6., 'Detail': 2., 'Ridges': .1, 'Island': 0., 'Erosion Detail': .05, 'Terraces': .5, 'Style Intensity': 1.}),
-    'ALPINE_SCREE': ('REALISTIC', {'Seed': 17., 'Scale': .16, 'Height': 15., 'Detail': 5.5, 'Ridges': .87,
-        'Warp': 2.6, 'Island': .18, 'Thermal Steps': 14, 'Talus Angle': radians(30), 'Transport Rate': .86}),
-    'OCHRE_BADLANDS': ('DESERT', {'Seed': 34., 'Scale': .15, 'Height': 13., 'Detail': 4.2,
-        'Style Intensity': .96, 'Terraces': .57, 'Terrace Step': .65, 'Warp': 2.8, 'Island': .08,
+    'ALPINE_SCREE': ('REALISTIC', {'Height': 37.22, 'Offset': -7.19, 'Seed': 3.15, 'Scale': .008,
+        'Detail': 15., 'Roughness': .45, 'Lacunarity': 2.08, 'Warp': 11.33, 'Ridges': 1.,
+        'Island': .18, 'Erosion Detail': 2., 'Smooth': 0.,
+        'Thermal Steps': 14, 'Talus Angle': radians(30), 'Transport Rate': .86}),
+    'OCHRE_BADLANDS': ('DESERT', {'Height': 18.38, 'Offset': 4.13, 'Seed': 34., 'Scale': .008,
+        'Detail': 13.52, 'Roughness': .58, 'Lacunarity': 1.73, 'Warp': 0., 'Ridges': 1.,
+        'Island': .08, 'Terraces': .57, 'Terrace Step': .65, 'Style Intensity': .96,
         'Thermal Steps': 9, 'Talus Angle': radians(24), 'Transport Rate': .75}),
-    'BASALT_COAST': ('REALISTIC', {'Seed': 8., 'Scale': .14, 'Height': 10., 'Ridges': .71, 'Detail': 4.3,
-        'Island': .87, 'Coast Irregularity': .8, 'Terraces': .62, 'Terrace Step': .84,
+    'BASALT_COAST': ('REALISTIC', {'Height': 31.11, 'Seed': 18.66, 'Scale': .01, 'Detail': 4.3,
+        'Roughness': 1., 'Lacunarity': 2.08, 'Ridges': .71, 'Island': .87,
+        'Coast Irregularity': .8, 'Terrace Step': .84,
         'Thermal Steps': 11, 'Talus Angle': radians(35), 'Transport Rate': .78,
         'Show Water': True, 'Water Level': 1.25}),
 }
@@ -7050,6 +7576,216 @@ BAND_RANGES = {dune_field.PRESET: (-5., 5.),
                'PLATEAUS': (-1.8, 1.4), 'CRATERS': (-3., 3.5),
                'ALPINE_SCREE': (.8, 6.5), 'OCHRE_BADLANDS': (-3., 4.),
                'BASALT_COAST': (.6, 3.8)}
+```
+
+## preview.py
+
+```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Interactive viewport quality. Never change base vertex counts or render settings."""
+from contextlib import contextmanager
+from time import monotonic
+
+import bpy
+from bpy.app.handlers import persistent
+from bpy.props import BoolProperty, FloatProperty, IntProperty
+
+from . import operators as ops, performance as grid
+
+# Store plain numbers, never RNA pointers that may become stale after undo.
+_pending = {}
+_last = None
+_busy = False
+
+
+def supported(mod):
+    return bool(mod and mod.node_group.get('tsg_performance') == 1)
+
+
+def _set(obj, mod, key, value):
+    port = ops.socket(mod, key)
+    if port.value != value:
+        port.value = value
+        obj.update_tag()
+
+
+def finish(obj):
+    _pending.pop(obj.session_uid, None)
+    mod = ops.modifier(obj)
+    if supported(mod) and obj.is_editable:
+        _set(obj, mod, grid.EDIT, 100)
+
+
+def _restore():
+    if _busy or bpy.app.is_job_running('RENDER'):
+        return .1
+    now = monotonic()
+    expired = {uid for uid, deadline in _pending.items() if deadline <= now}
+    if expired:
+        for uid in expired:
+            del _pending[uid]
+        for obj in bpy.data.objects:
+            if obj.session_uid in expired:
+                finish(obj)
+    return max(.02, min(_pending.values()) - now) if _pending else None
+
+
+def _interactive():
+    screen = bpy.context.screen
+    return (not bpy.app.background and screen and not screen.is_animation_playing
+            and not bpy.app.is_job_running('RENDER'))
+
+
+def touch(obj):
+    if _busy or not _interactive() or not obj.is_editable or obj.mode != 'OBJECT':
+        return
+    settings = obj.tsg_performance
+    mod = ops.modifier(obj)
+    if settings.auto and supported(mod):
+        _set(obj, mod, grid.EDIT, settings.edit_percent)
+        _pending[obj.session_uid] = monotonic() + settings.delay
+        if not bpy.app.timers.is_registered(_restore):
+            bpy.app.timers.register(_restore, first_interval=settings.delay)
+
+
+@persistent
+def _watch(scene, depsgraph):
+    # The panel exposes native modifier sockets. Inspect only the active
+    # terrain before evaluation, ignoring unrelated scene and camera edits.
+    global _last
+    if _busy or not _interactive() or (depsgraph and depsgraph.mode != 'VIEWPORT'):
+        return
+    obj = bpy.context.active_object
+    mod = ops.modifier(obj)
+    if not supported(mod) or not obj.tsg_performance.auto or obj.mode != 'OBJECT':
+        _last = None
+        return
+    values = mod.properties.inputs
+    signature = tuple(getattr(values, port.identifier).value for port in mod.node_group.interface.items_tree
+                      if port.item_type == 'SOCKET' and port.in_out == 'INPUT'
+                      and port.name not in (grid.VIEW, grid.RENDER, grid.EDIT)
+                      and port.socket_type in {'NodeSocketInt', 'NodeSocketFloat'})
+    identity = (obj.session_uid, mod.node_group.session_uid)
+    previous = _last
+    _last = identity, signature
+    if previous and previous[0] == identity and previous[1] != signature:
+        touch(obj)
+    elif obj.session_uid not in _pending and ops.socket(mod, grid.EDIT).value != 100:
+        finish(obj)
+
+
+@persistent
+def reset(*_):
+    global _last
+    _last = None
+    if bpy.app.timers.is_registered(_restore):
+        bpy.app.timers.unregister(_restore)
+    _pending.clear()
+    for obj in bpy.data.objects:
+        if supported(ops.modifier(obj)):
+            finish(obj)
+
+
+def register():
+    bpy.app.handlers.depsgraph_update_pre.append(_watch)
+    for handlers in (bpy.app.handlers.save_pre, bpy.app.handlers.load_post,
+                     bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        handlers.append(reset)
+
+
+def unregister():
+    for handlers, callback in ((bpy.app.handlers.depsgraph_update_pre, _watch),
+                               (bpy.app.handlers.save_pre, reset),
+                               (bpy.app.handlers.load_post, reset),
+                               (bpy.app.handlers.undo_post, reset),
+                               (bpy.app.handlers.redo_post, reset)):
+        if callback in handlers:
+            handlers.remove(callback)
+    reset()
+
+
+@contextmanager
+def render_grid(obj):
+    """Mesh conversion and final height export use a viewport depsgraph."""
+    global _busy
+    mod = ops.modifier(obj)
+    if not supported(mod):
+        yield
+        return
+    old = ops.socket(mod, grid.VIEW).value
+    before, _busy = _busy, True
+    try:
+        finish(obj)
+        _set(obj, mod, grid.VIEW, ops.socket(mod, grid.RENDER).value)
+        yield
+    finally:
+        _set(obj, mod, grid.VIEW, old)
+        _busy = before
+
+
+class TSG_PG_performance(bpy.types.PropertyGroup):
+    auto: BoolProperty(name='Auto Preview', default=True, options=set(),
+                       description='Reduce viewport density while editing terrain and layer controls',
+                       update=lambda s, c: finish(s.id_data))
+    edit_percent: IntProperty(name='While Editing', subtype='PERCENTAGE', min=10, max=95,
+                              default=50, options=set(), description='Percentage of viewport vertices per axis')
+    delay: FloatProperty(name='Restore Delay', default=.5, min=.1, max=5.,
+                         precision=2, options=set(), description='Seconds of inactivity before restoring viewport resolution')
+
+
+class TSG_OT_enable_performance(bpy.types.Operator):
+    bl_idname = 'object.tsg_enable_performance'
+    bl_label = 'Enable Performance Controls'
+    bl_description = 'Add viewport and render settings to a private copy of this terrain graph'
+    bl_options = {'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        mod = ops.modifier(obj)
+        return bool(mod and obj.is_editable and obj.mode == 'OBJECT'
+                    and mod.node_group.get('tsg_version', 0) >= 24 and not supported(mod))
+
+    def execute(self, context):
+        mod = ops.modifier(context.active_object)
+        copy = mod.node_group.copy()
+        try:
+            grid.attach(copy)
+            mod.node_group = copy
+        except Exception as exc:
+            if not copy.users:
+                bpy.data.node_groups.remove(copy)
+            self.report({'ERROR'}, 'Could not add performance controls. ' + str(exc))
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+def counts(mod, percent):
+    return tuple(min(grid.LIMIT, max(2, int(ops.socket(mod, 'Vertices ' + axis).value
+                                         * percent / 100 + .5))) for axis in 'XY')
+
+
+def draw(body, obj, mod):
+    if not supported(mod):
+        if mod.node_group.get('tsg_version', 0) >= 24:
+            body.operator('object.tsg_enable_performance', icon='GEOMETRY_NODES')
+        else:
+            body.label(text='Upgrade Terrain first.', icon='INFO')
+        return
+    s = obj.tsg_performance
+    for name in (grid.VIEW, grid.RENDER):
+        port = ops.socket(mod, name)
+        body.prop(port, 'value', text=name, slider=True)
+        pct = port.value
+        if name == grid.VIEW:
+            pct *= ops.socket(mod, grid.EDIT).value / 100
+        x, y = counts(mod, pct)
+        body.label(text=f'{x:,} × {y:,}  •  {x*y:,} base vertices')
+    body.prop(s, 'auto')
+    if s.auto:
+        body.prop(s, 'edit_percent', slider=True)
+        body.prop(s, 'delay', text='Restore Delay (s)')
+    body.label(text='Mesh and height exports use Render.', icon='INFO')
 ```
 
 ## relief_nodes.py
@@ -7710,6 +8446,58 @@ class TSG_OT_finish_road(bpy.types.Operator):
 CLASSES = (TSG_OT_draw_valley, TSG_OT_draw_road, TSG_OT_draw_outcrop, TSG_OT_finish_road)
 ```
 
+## template.py
+
+```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Load a private generator per terrain, with a source fallback."""
+from hashlib import sha256
+from pathlib import Path
+import bpy
+from . import nodes_builder, performance
+
+FILE = Path(__file__).with_name('terrain.blend')
+GROUP = 'TSG Terrain'
+
+
+def signature():
+    # Keep the shipped template in sync with all generator construction code.
+    digest = sha256()
+    for module in ('nodes_builder', 'adaptive_topology', 'curve_fields', 'dune_field', 'extent',
+                   'landscape_masks', 'outcrop', 'paint_masks', 'performance',
+                   'presets', 'terrain_processes', 'vegetation_edges', 'wet_shoreline'):
+        digest.update(FILE.with_name(module + '.py').read_text(encoding='utf-8').encode())
+    return digest.hexdigest()
+
+
+def build():
+    tree = nodes_builder.create_group()
+    performance.attach(tree)
+    tree['tsg_template'] = signature()
+    return tree
+
+
+def load():
+    with bpy.data.libraries.load(str(FILE), link=False) as (source, target):
+        if GROUP not in source.node_groups:
+            raise ValueError('Missing terrain template')
+        target.node_groups = [GROUP]
+    tree = target.node_groups[0]
+    if not tree or tree.get('tsg_template') != signature() or not tree.get('tsg_performance'):
+        if tree and not tree.users:
+            bpy.data.node_groups.remove(tree)
+        raise ValueError('Outdated terrain template')
+    return tree
+
+
+def create():
+    try:
+        return load()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print('Terrain Styles: building the generator from source.', exc)
+        return build()
+```
+
 ## terrain_layers.py
 
 ```python
@@ -7782,6 +8570,8 @@ def _update(layer, context):
     if not node or node.get(KEY) != layer.uid:
         node = next((n for n in tree.nodes if n.get(KEY) == layer.uid), None)
     if node:
+        from . import preview
+        preview.touch(obj)
         _write(node, layer, obj.tsg_relief)
         if not _enabled(obj.tsg_relief, layer):
             _stop_if_previewed(obj, layer)
@@ -8481,6 +9271,250 @@ def draw(layout, obj, mod, preview):
 CLASSES = (TSG_PG_subnoise, TSG_PG_relief_layer, TSG_PG_relief_stack, TSG_OT_relief, TSG_MT_relief_add, TSG_UL_relief)
 ```
 
+## terrain_presets.py
+
+```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Local terrain presets saved as independent Blender collections."""
+from pathlib import Path
+from uuid import uuid4
+import os
+
+import bpy
+from bpy.props import EnumProperty, StringProperty
+
+from . import asset_scatter, custom_materials, material_presets, operators as ops
+from . import preview, road_tools, vegetation
+
+PREFIX = 'TSG_Terrain_1_'
+EXT = '.terrain.blend'
+
+
+def directory(create=False):
+    base = bpy.utils.user_resource('DATAFILES', path='terrain_styles/terrain_presets', create=create)
+    if not base:
+        raise OSError('The Blender user data folder is unavailable.')
+    return Path(base)
+
+
+def file_for(name, create=False):
+    path = directory(create) / (material_presets.validate_name(name) + EXT)
+    if path.is_symlink():
+        raise ValueError('A symbolic link cannot be used as a preset.')
+    if bpy.data.filepath and path.resolve() == Path(bpy.data.filepath).resolve():
+        raise ValueError('Close the preset file before using it as a library.')
+    return path
+
+
+def names():
+    try:
+        return sorted((p.name[:-len(EXT)] for p in directory().glob('*' + EXT)
+                       if p.is_file() and not p.is_symlink()), key=str.casefold)
+    except OSError:
+        return []
+
+
+def _members(obj):
+    mod = ops.modifier(obj)
+    ids = ops.nodes_builder.input_ids(mod.node_group)
+    members = {obj, obj.tsg_heightmap.guide, obj.tsg_heightmap.ridge_guide}
+    for key in ('Road Curve', 'Outcrop Curve', 'Paint Guide'):
+        if key in ids:
+            members.add(ops.socket(mod, key).value)
+    for _, _, layer in custom_materials.all_layers(obj.tsg_landscape):
+        members.add(layer.center)
+    for child in obj.children:
+        scatter = asset_scatter.scatter_modifier(child)
+        if scatter and ops.socket(scatter, 'Terrain').value == obj:
+            members.add(child)
+    members.discard(None)
+    return members
+
+
+def save(obj, path, overwrite=False):
+    if not ops.modifier(obj) or obj.mode != 'OBJECT':
+        raise ValueError('Select a procedural terrain in Object Mode.')
+    if vegetation.preview_name(ops.modifier(obj)) or obj.tsg_landscape.preview_mask:
+        raise ValueError('End Mask Preview before saving a terrain preset.')
+    if overwrite and not path.is_file():
+        raise ValueError('The selected preset no longer exists.')
+    if not overwrite and path.exists():
+        raise ValueError('This name is in use. Choose another or use Overwrite.')
+    preview.finish(obj)
+    # Store the actual editable object, including its modifier stack, rather
+    # than baking geometry or reconstructing node sockets by display name.
+    temp = path.with_name(uuid4().hex + '.blend')
+    collection = bpy.data.collections.new(PREFIX + uuid4().hex)
+    try:
+        collection['tsg_terrain'] = obj
+        for member in _members(obj):
+            collection.objects.link(member)
+        bpy.data.libraries.write(str(temp), {collection}, path_remap='ABSOLUTE', compress=True)
+        with bpy.data.libraries.load(str(temp)) as (source, _):
+            if collection.name not in source.collections:
+                raise ValueError('The saved terrain collection could not be verified.')
+        os.replace(temp, path)
+    finally:
+        bpy.data.collections.remove(collection)
+        temp.unlink(missing_ok=True)
+
+
+def load(context, path):
+    if context.mode != 'OBJECT' or not context.collection or not context.collection.is_editable:
+        raise ValueError('Select an editable collection in Object Mode.')
+    if not path.is_file():
+        raise ValueError('Select a saved terrain preset.')
+    before = {item.session_uid for item in bpy.data.objects}
+    with bpy.data.libraries.load(str(path), link=False, reuse_local_id=False) as (source, target):
+        roots = [name for name in source.collections if name.startswith(PREFIX)]
+        if len(roots) != 1:
+            raise ValueError('This file does not contain a Terrain Styles preset.')
+        target.collections = roots
+    collection = target.collections[0]
+    if not collection:
+        raise ValueError('Could not read the terrain collection.')
+    try:
+        obj = collection.get('tsg_terrain')
+        if not (isinstance(obj, bpy.types.Object) and obj.type == 'MESH'
+                and obj.name in collection.objects and ops.modifier(obj)):
+            raise ValueError('Missing editable terrain in this preset.')
+        if any(m.session_uid in before or not m.is_editable for m in collection.objects):
+            raise ValueError('This preset contains linked objects. Make them local before saving.')
+        del collection['tsg_terrain']
+        collection.name = path.name[:-len(EXT)]
+        context.collection.children.link(collection)
+        context.view_layer.update()
+        # Only move the roots. Child curves and scatter objects follow their parent.
+        offset = context.scene.cursor.location - obj.matrix_world.translation
+        for member in collection.objects:
+            if member.parent is None or member.parent.name not in collection.objects:
+                world = member.matrix_world.copy()
+                member.parent = None
+                world.translation += offset
+                member.matrix_world = world
+            if context.area and context.area.type == 'VIEW_3D' and context.space_data.local_view:
+                member.local_view_set(context.space_data, True)
+            if member.get('tsg_weight_guide'):
+                member.hide_set(True)
+        preview.finish(obj)
+        context.view_layer.update()
+        road_tools.activate(context, obj)
+        return obj
+    except Exception:
+        bpy.data.collections.remove(collection)
+        for item in list(bpy.data.objects):
+            if item.session_uid not in before and not item.users_collection and not item.library:
+                bpy.data.objects.remove(item, do_unlink=True)
+        raise
+
+
+class TSG_OT_terrain_preset(bpy.types.Operator):
+    bl_idname = 'object.tsg_terrain_preset'
+    bl_label = 'Terrain Presets'
+    bl_options = {'UNDO'}
+    action: EnumProperty(items=[
+        ('SAVE', 'Save as New', 'Save the selected editable terrain with its layers, materials and guides'),
+        ('REPLACE', 'Overwrite', 'Replace the selected terrain preset on disk'),
+        ('PICK', 'Select', 'Select a preset'),
+        ('LOAD', 'Create from Preset', 'Create an independent editable landscape at the 3D cursor'),
+        ('ARCHIVE', 'Archive', 'Move the preset to the Archive folder'),
+        ('FOLDER', 'Open Folder', 'Open the local terrain preset library')])
+    title: StringProperty(name='Name', maxlen=71, options={'SKIP_SAVE'})
+
+    @classmethod
+    def description(cls, context, props):
+        return props.bl_rna.properties['action'].enum_items[props.action].description
+
+    def invoke(self, context, event):
+        if self.action in {'PICK', 'LOAD', 'FOLDER'}:
+            return self.execute(context)
+        wm = context.window_manager
+        self.title = '' if self.action == 'SAVE' else wm.tsg_terrain_preset
+        return wm.invoke_props_dialog(self, width=350, title='Terrain Presets',
+            confirm_text={'SAVE': 'Save Terrain', 'REPLACE': 'Overwrite Preset', 'ARCHIVE': 'Move to Archive'}[self.action])
+
+    def draw(self, context):
+        if self.action == 'SAVE':
+            self.layout.prop(self, 'title')
+        else:
+            self.layout.label(text=self.title, icon='PRESET')
+        if self.action != 'ARCHIVE':
+            self.layout.label(text='Keep external textures on disk.', icon='INFO')
+        if self.action != 'SAVE':
+            self.layout.label(text='File changes cannot be undone with Ctrl+Z.')
+
+    def execute(self, context):
+        wm = context.window_manager
+        try:
+            if self.action == 'FOLDER':
+                return bpy.ops.wm.path_open(filepath=str(directory(True)))
+            name = self.title.strip() or wm.tsg_terrain_preset
+            if self.action == 'SAVE':
+                name = self.title.strip()
+            path = file_for(name, self.action == 'SAVE')
+            if self.action in {'SAVE', 'REPLACE'}:
+                save(context.active_object, path, self.action == 'REPLACE')
+                self.report({'INFO'}, 'Saved terrain preset “' + name + '”.')
+            elif self.action == 'LOAD':
+                load(context, path)
+            elif self.action == 'ARCHIVE':
+                archive = path.parent / 'Archive'
+                archive.mkdir(exist_ok=True)
+                path.rename(archive / (name + '_' + uuid4().hex[:8] + EXT))
+                name = ''
+            elif not path.is_file():
+                raise ValueError('The selected preset no longer exists.')
+            wm.tsg_terrain_preset = name
+            return {'FINISHED'}
+        except (ValueError, RuntimeError, TypeError, OSError, KeyError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+def button(layout, action, text, icon):
+    op = layout.operator('object.tsg_terrain_preset', text=text, icon=icon, translate=False)
+    op.action = action
+    return op
+
+
+class TSG_MT_terrain_presets(bpy.types.Menu):
+    bl_idname = 'TSG_MT_terrain_presets'
+    bl_label = 'Terrain Presets'
+
+    def draw(self, context):
+        selected = context.window_manager.tsg_terrain_preset
+        items = names()
+        if not items:
+            self.layout.label(text='No saved terrains yet.')
+        for name in items:
+            button(self.layout, 'PICK', name, 'CHECKMARK' if name == selected else 'PRESET').title = name
+
+
+def draw(layout, context, mod):
+    head, body = layout.panel('tsg_terrain_presets', default_closed=True)
+    head.label(text='Terrain Presets', icon='PRESET')
+    if not body:
+        return
+    selected = context.window_manager.tsg_terrain_preset
+    row = body.row(align=True)
+    row.menu(TSG_MT_terrain_presets.bl_idname, text=selected or 'Select Terrain…', translate=False)
+    button(row, 'FOLDER', '', 'FILE_FOLDER')
+    if selected:
+        row = body.row(align=True)
+        row.enabled = context.mode == 'OBJECT'
+        button(row, 'LOAD', 'Create from Preset', 'IMPORT')
+        button(row, 'ARCHIVE', '', 'TRASH')
+    if mod:
+        row = body.row(align=True)
+        row.enabled = context.mode == 'OBJECT'
+        button(row, 'SAVE', 'Save as New', 'ADD')
+        if selected:
+            button(row, 'REPLACE', 'Overwrite', 'FILE_REFRESH')
+
+
+CLASSES = (TSG_OT_terrain_preset, TSG_MT_terrain_presets)
+```
+
 ## terrain_processes.py
 
 ```python
@@ -8959,7 +9993,7 @@ class Planes:
 """Viewport panel directly exposes modifier inputs."""
 import bpy
 from . import adaptive_topology as topo
-from . import presets, dune_field, wet_shoreline, terrain_layers, extent
+from . import presets, dune_field, wet_shoreline, terrain_layers, extent, preview as performance_ui, terrain_presets
 from . import vegetation, mesh_detail, custom_materials, operators, nodes_builder, landscape_masks, layer_materials, road_tools, outcrop, paint_tools, paint_masks, asset_scatter
 
 
@@ -9012,6 +10046,7 @@ class TSG_PT_panel(bpy.types.Panel):
             layout.operator('object.tsg_finish_road', icon='LOOP_BACK')
             return
         layout.operator('mesh.tsg_generate', icon='MESH_GRID')
+        terrain_presets.draw(layout, context, mod)
         if not mod and obj and obj.get('tsg_mesh_copy'):
             layout.label(text=obj.name, icon='MESH_DATA')
             if 'tsg_baked_peak' in obj:
@@ -9060,6 +10095,10 @@ class TSG_PT_panel(bpy.types.Panel):
             for name in names:
                 ident=ids.get(name)
                 if ident: box.prop(getattr(mod.properties.inputs,ident),'value',text=name)
+        head, body = layout.panel('tsg_performance', default_closed=True)
+        head.label(text='Performance', icon='TIME')
+        if body:
+            performance_ui.draw(body, obj, mod)
         terrain_layers.draw(layout, obj, mod, preview)
         if topo.ON in ids:
             head, box = layout.panel('tsg_topology', default_closed=True)
@@ -9316,7 +10355,8 @@ class TSG_PT_detail_mesh(bpy.types.Panel):
         if s.mesh_mode == 'RELIEF':
             box.prop(s, 'mesh_levels')
             mod = operators.modifier(obj)
-            nx, ny = (operators.socket(mod, k).value for k in ('Vertices X', 'Vertices Y'))
+            percent = operators.socket(mod, performance_ui.grid.RENDER).value if performance_ui.supported(mod) else 100
+            nx, ny = performance_ui.counts(mod, percent)
             factor = 2 ** s.mesh_levels
             count = ((nx - 1) * factor + 1) * ((ny - 1) * factor + 1)
             box.label(text=f'Before subdivision ≈ {count:,} vertices', icon='ERROR' if count > 2000000 else 'INFO')
@@ -9801,6 +10841,8 @@ class TSG_PT_processes(bpy.types.Panel):
         source = operators.socket(mod, 'Heightmap Image')
         layout.prop(source, 'value', text='Heightmap')
         if source.value:
+            if extent.needs_raster_fit(mod.node_group):
+                layout.operator('object.tsg_fit_heightmap', icon='FULLSCREEN_ENTER')
             draw_inputs(layout, mod, [('Heightmap Replace', 'Replace base elevation'),
                         ('Heightmap Strength', 'Map influence'), ('Heightmap Relief', 'Height range (m)'),
                         ('Heightmap Midlevel', 'Zero level'), ('Heightmap Flip Y', 'Flip Y')])

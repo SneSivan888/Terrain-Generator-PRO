@@ -28,15 +28,15 @@
 Blend rock, soil and sand by height and slope. As you adjust the terrain, the wet shoreline follows the water level and the vegetation masks update for use with Geo-Scatter.
 
 <!-- release-highlights:start -->
-## What’s new in 2.32.6
+## What’s new in 2.33.3
 
-- In **Shape**, increase **Size X** or **Size Y** to extend the landscape on both sides. **Extend Terrain** keeps the pattern in place and **Keep Vertex Spacing** adds grid rows automatically.
-- **Generate Terrain** starts with **Mountains** on a 40 × 40 m grid with 240 × 240 vertices. The new defaults are **Height** 7, **Scale** 0.021 and **Island** 0.19.
-- In **Terrain Layers**, try **Warped Noise** for winding ridges. Adjust the X and Y patterns independently or turn on **Domain Warping** for Noise, Magic, Voronoi and Wave.
-- Use **Magic** for folded rock, **Voronoi** for cracks and **Wave** for ripples. The expanded **Noise** controls let you choose dimensions and fractal types.
-- Use the **Blending** and **Modifiers** tabs to soften joins, shape height curves, add terraces, blur detail, flatten a clearing or inflate and deflate the surface.
+- In **Custom Materials**, click **Create Geo-Scatter Mask** below **Preview Mask**. The vertex group follows the layer’s mask, mix strength and visibility, with zero weight on the water plane.
+- Save a landscape with **Terrain Presets → Save as New**. Move the 3D cursor and choose **Create from Preset** to build an independent, editable copy with its layers, materials, masks and guides.
+- In **Performance**, set viewport and render resolution separately. **Auto Preview** temporarily reduces the grid while you edit. Mesh conversion and final heightmap export use the render setting.
+- Heightmaps and runoff now cover the full terrain after resizing. On affected older landscapes, use **Heightmap Generator → Fit Heightmap to Terrain** to fix flat borders without regenerating the image.
+- Seven built-in styles now restore their own size, vertex count, noise and adjustment settings. Choose a style before resizing. **Dune Field** keeps the current grid.
 
-[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.32.6)
+[Full release notes](https://github.com/SneSivan888/Terrain-Generator-PRO/releases/tag/v2.33.3)
 <!-- release-highlights:end -->
 
 ## Install and update in Blender
@@ -136,6 +136,6 @@ Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Widt
 
 ## Project
 
-- Current version: 2.32.6
+- Current version: 2.33.3
 - Developed by **Ivan Sanek** for Blender 5.3 using Python and Geometry Nodes
 - [GPL-3.0-or-later](Terrain_Styles_Generator_Pro_2.31.3_Blender_5.3/LICENSE.txt) · [Build and release guide](docs/RELEASING.md)
