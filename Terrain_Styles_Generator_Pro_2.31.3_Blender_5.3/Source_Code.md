@@ -3,7 +3,7 @@
 ```toml
 schema_version = "1.0.0"
 id = "terrain_styles_53"
-version = "2.33.3"
+version = "2.33.6"
 name = "Terrain Styles Generator Pro"
 tagline = "Build layered terrain with editable paths and scatter masks"
 maintainer = "Terrain Styles contributors"
@@ -2581,6 +2581,105 @@ def draw(box, obj):
         box.prop(settings, key)
     if any(settings.get('limited_' + axis) for axis in 'XY'):
         box.label(text='Grid limit reached. Spacing increased.', icon='INFO')
+```
+
+## generator_settings.py
+
+```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Portable generator settings with no Blender data-block references."""
+import json
+from uuid import uuid4
+
+from . import heightmaps, landscape_masks, operators as ops, performance, terrain_layers
+
+GRID_KEYS = tuple(prefix + axis for axis in 'XY' for prefix in ('pitch_', 'parity_', 'limited_'))
+
+
+def _inputs(mod):
+    for port in mod.node_group.interface.items_tree:
+        if (port.item_type == 'SOCKET' and port.in_out == 'INPUT'
+                and port.socket_type in {'NodeSocketFloat', 'NodeSocketInt', 'NodeSocketBool'}
+                and port.name not in {performance.EDIT, landscape_masks.PREVIEW_ON}):
+            yield port.name, getattr(mod.properties.inputs, port.identifier)
+
+
+def _keys(group):
+    # Only public scalar controls, including inherited noise controls. Never
+    # follow image, object or material pointers, even on nested layers.
+    return (p.identifier for p in group.bl_rna.properties
+            if p.type in {'BOOLEAN', 'INT', 'FLOAT', 'ENUM', 'STRING'}
+            and not p.is_hidden and not p.is_readonly)
+
+
+def _values(group):
+    return {key: getattr(group, key) for key in _keys(group)}
+
+
+def _apply(group, values):
+    for key in _keys(group):
+        if key in values:
+            setattr(group, key, values[key])
+
+
+def encode(obj):
+    mod, extent, stack = ops.modifier(obj), obj.tsg_extent, obj.tsg_relief
+    image = ops.socket(mod, 'Heightmap Image').value if ops.has_thermal(obj) else None
+    settings = {
+        'version': 1,
+        'preset': obj.get('tsg_preset', 'MOUNTAINS'),
+        'inputs': {name: port.value for name, port in _inputs(mod)},
+        'extent': {'extend': extent.extend, 'auto_vertices': extent.auto_vertices,
+                   **{key: extent[key] for key in GRID_KEYS if key in extent}},
+        'performance': _values(obj.tsg_performance),
+        'heightmap': _values(obj.tsg_heightmap),
+        'regenerate': bool(image and image.get('tsg_generated_heightmap')),
+        'stack': _values(stack),
+        'layers': [{'controls': _values(layer), 'x': _values(layer.warp_x),
+                    'y': _values(layer.warp_y), 'solo': layer.uid == stack.solo}
+                   for layer in stack.layers],
+    }
+    return json.dumps(settings, allow_nan=False, separators=(',', ':'))
+
+
+def create(collection, encoded):
+    data = json.loads(encoded)
+    if not isinstance(data, dict) or data.get('version') != 1:
+        raise ValueError('Unsupported generator preset version.')
+    obj = ops.create_terrain(collection, data['preset'])
+    mod, extent, stack = ops.modifier(obj), obj.tsg_extent, obj.tsg_relief
+    _apply(obj.tsg_performance, data['performance'])
+    _apply(obj.tsg_heightmap, data['heightmap'])
+    extent.extend = data['extent']['extend']
+    extent.auto_vertices = data['extent']['auto_vertices']
+    for key in GRID_KEYS:
+        if key in data['extent']:
+            extent[key] = data['extent'][key]
+    for name, port in _inputs(mod):
+        if name in data['inputs']:
+            port.value = data['inputs'][name]
+    if data['regenerate']:
+        # Regenerate from the seed at the restored grid size. Preserve any
+        # manual relief and midlevel adjustments made after generation.
+        heightmaps.generate(obj, False)
+        for key in ('Heightmap Relief', 'Heightmap Midlevel'):
+            ops.set_input(mod, key, data['inputs'][key])
+
+    _apply(stack, data['stack'])
+    for item in data['layers']:
+        layer = stack.layers.add()
+        _apply(layer, item['controls'])
+        _apply(layer.warp_x, item['x'])
+        _apply(layer.warp_y, item['y'])
+        # Assign IDs last so updates do not rebuild a partially loaded stack.
+        layer.uid = uuid4().hex[:12]
+        if item['solo']:
+            stack.solo = layer.uid
+    if stack.layers:
+        tree = terrain_layers._private_tree(obj)
+        terrain_layers._wire(obj, tree, terrain_layers._endpoints(tree))
+    obj.update_tag()
+    return obj
 ```
 
 ## heightmaps.py
@@ -6313,6 +6412,39 @@ def apply_recipe(obj, preset: str, reset_common: bool = True, *, keep_surface: b
         if old.get('tsg_layered') or old.get('tsg_outcrop_surface'): layer_materials.discard_composite(old)
         else: bpy.data.materials.remove(old)
 
+def create_terrain(collection, preset):
+    """Create an editable generator without depending on selection or viewport state."""
+    from . import template
+    dunes = preset == dune_field.PRESET
+    mesh = bpy.data.meshes.new('TSG Terrain Base')
+    obj = group = None
+    try:
+        mesh.uv_layers.new(name='UVMap')
+        obj = bpy.data.objects.new('Dune Field' if dunes else 'Terrain Styles', mesh)
+        collection.objects.link(obj)
+        ensure_scatter_groups(obj)
+        group = template.create()
+        group['tsg_generator'] = True
+        group['tsg_version'] = GENERATOR_VERSION
+        mod = obj.modifiers.new('Terrain Geometry', 'NODES')
+        mod.node_group = group
+        if dunes:
+            for axis in 'XY':
+                set_input(mod, 'Size ' + axis, dune_field.SIZE)
+                set_input(mod, 'Vertices ' + axis, dune_field.RESOLUTION)
+            set_input(mod, adaptive_topology.ON, False)
+        apply_recipe(obj, preset)
+        return obj
+    except Exception:
+        if obj:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        if not mesh.users:
+            bpy.data.meshes.remove(mesh)
+        if group and not group.users:
+            bpy.data.node_groups.remove(group)
+        raise
+
+
 class TSG_OT_generate(bpy.types.Operator):
     bl_idname='mesh.tsg_generate'; bl_label='Generate Terrain'; bl_description='Create a procedural Geometry Nodes terrain'; bl_options={'REGISTER','UNDO'}
     dunes: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
@@ -6322,30 +6454,29 @@ class TSG_OT_generate(bpy.types.Operator):
         return context.mode == 'OBJECT'
 
     def execute(self, context):
-        obj=None; group=None
+        obj = None
         try:
-            mesh=bpy.data.meshes.new('TSG Terrain Base'); mesh.uv_layers.new(name='UVMap'); obj=bpy.data.objects.new('Terrain Styles',mesh)
-            context.collection.objects.link(obj); obj.location=context.scene.cursor.location
-            for item in context.selected_objects: item.select_set(False)
-            obj.select_set(True); context.view_layer.objects.active=obj
-            ensure_scatter_groups(obj)
-            from . import template
-            group=template.create(); group['tsg_generator']=True; group['tsg_version']=GENERATOR_VERSION; mod=obj.modifiers.new('Terrain Geometry','NODES'); mod.node_group=group
-            if self.dunes:
-                obj.name = 'Dune Field'
-                for axis in 'XY':
-                    set_input(mod, 'Size ' + axis, dune_field.SIZE)
-                    set_input(mod, 'Vertices ' + axis, dune_field.RESOLUTION)
-                set_input(mod, adaptive_topology.ON, False)
-            apply_recipe(obj, dune_field.PRESET if self.dunes else presets.DEFAULT['REALISTIC'])
+            preset = dune_field.PRESET if self.dunes else presets.DEFAULT['REALISTIC']
+            obj = create_terrain(context.collection, preset)
+            obj.location = context.scene.cursor.location
+            for item in context.selected_objects:
+                item.select_set(False)
+            obj.select_set(True)
+            context.view_layer.objects.active = obj
             vegetation.initialize(context, obj)
-            self.report({'INFO'},'Procedural terrain created'); return {'FINISHED'}
+            self.report({'INFO'}, 'Procedural terrain created')
+            return {'FINISHED'}
         except Exception as exc:
             if obj:
-                mesh=obj.data; bpy.data.objects.remove(obj,do_unlink=True)
-                if mesh.users==0: bpy.data.meshes.remove(mesh)
-            if group and group.users==0: bpy.data.node_groups.remove(group)
-            self.report({'ERROR'},f'Terrain generation failed: {exc}'); return {'CANCELLED'}
+                mesh, group = obj.data, modifier(obj).node_group
+                bpy.data.objects.remove(obj, do_unlink=True)
+                if not mesh.users:
+                    bpy.data.meshes.remove(mesh)
+                if not group.users:
+                    bpy.data.node_groups.remove(group)
+            self.report({'ERROR'}, f'Terrain generation failed: {exc}')
+            return {'CANCELLED'}
+
 
 class TSG_OT_style(bpy.types.Operator):
     bl_idname='object.tsg_style'; bl_label='Apply Style'; bl_description='Apply style defaults and create its material'; bl_options={'REGISTER','UNDO'}
@@ -9284,9 +9415,10 @@ import bpy
 from bpy.props import EnumProperty, StringProperty
 
 from . import asset_scatter, custom_materials, material_presets, operators as ops
-from . import preview, road_tools, vegetation
+from . import generator_settings, preview, road_tools, vegetation
 
 PREFIX = 'TSG_Terrain_1_'
+SETTINGS_PREFIX = PREFIX + 'Settings_'
 EXT = '.terrain.blend'
 
 
@@ -9331,7 +9463,13 @@ def _members(obj):
     return members
 
 
-def save(obj, path, overwrite=False):
+def _generator_only(path):
+    # Read just the library catalog, without appending any assets.
+    with bpy.data.libraries.load(str(path)) as (source, _):
+        return any(name.startswith(SETTINGS_PREFIX) for name in source.collections)
+
+
+def save(obj, path, overwrite=False, *, generator_only=False):
     if not ops.modifier(obj) or obj.mode != 'OBJECT':
         raise ValueError('Select a procedural terrain in Object Mode.')
     if vegetation.preview_name(ops.modifier(obj)) or obj.tsg_landscape.preview_mask:
@@ -9340,17 +9478,22 @@ def save(obj, path, overwrite=False):
         raise ValueError('The selected preset no longer exists.')
     if not overwrite and path.exists():
         raise ValueError('This name is in use. Choose another or use Overwrite.')
-    preview.finish(obj)
-    # Store the actual editable object, including its modifier stack, rather
-    # than baking geometry or reconstructing node sockets by display name.
     temp = path.with_name(uuid4().hex + '.blend')
-    collection = bpy.data.collections.new(PREFIX + uuid4().hex)
+    prefix = SETTINGS_PREFIX if generator_only else PREFIX
+    collection = bpy.data.collections.new(prefix + uuid4().hex)
     try:
-        collection['tsg_terrain'] = obj
-        for member in _members(obj):
-            collection.objects.link(member)
+        if generator_only:
+            # Linking even the base mesh would pull in packed textures.
+            collection['tsg_settings'] = generator_settings.encode(obj)
+        else:
+            preview.finish(obj)
+            collection['tsg_terrain'] = obj
+            for member in _members(obj):
+                collection.objects.link(member)
         bpy.data.libraries.write(str(temp), {collection}, path_remap='ABSOLUTE', compress=True)
         with bpy.data.libraries.load(str(temp)) as (source, _):
+            if generator_only and (source.images or source.materials or source.objects):
+                raise ValueError('Unexpected assets in the generator preset.')
             if collection.name not in source.collections:
                 raise ValueError('The saved terrain collection could not be verified.')
         os.replace(temp, path)
@@ -9374,13 +9517,19 @@ def load(context, path):
     if not collection:
         raise ValueError('Could not read the terrain collection.')
     try:
-        obj = collection.get('tsg_terrain')
+        if collection.name.startswith(SETTINGS_PREFIX):
+            if collection.objects or collection.children:
+                raise ValueError('Unexpected assets in a generator preset.')
+            obj = generator_settings.create(collection, collection['tsg_settings'])
+            del collection['tsg_settings']
+        else:
+            obj = collection['tsg_terrain']
+            del collection['tsg_terrain']
         if not (isinstance(obj, bpy.types.Object) and obj.type == 'MESH'
                 and obj.name in collection.objects and ops.modifier(obj)):
             raise ValueError('Missing editable terrain in this preset.')
         if any(m.session_uid in before or not m.is_editable for m in collection.objects):
             raise ValueError('This preset contains linked objects. Make them local before saving.')
-        del collection['tsg_terrain']
         collection.name = path.name[:-len(EXT)]
         context.collection.children.link(collection)
         context.view_layer.update()
@@ -9413,13 +9562,18 @@ class TSG_OT_terrain_preset(bpy.types.Operator):
     bl_label = 'Terrain Presets'
     bl_options = {'UNDO'}
     action: EnumProperty(items=[
-        ('SAVE', 'Save as New', 'Save the selected editable terrain with its layers, materials and guides'),
+        ('SAVE', 'Save as New', 'Save generator settings or the complete editable terrain'),
         ('REPLACE', 'Overwrite', 'Replace the selected terrain preset on disk'),
         ('PICK', 'Select', 'Select a preset'),
         ('LOAD', 'Create from Preset', 'Create an independent editable landscape at the 3D cursor'),
         ('ARCHIVE', 'Archive', 'Move the preset to the Archive folder'),
         ('FOLDER', 'Open Folder', 'Open the local terrain preset library')])
     title: StringProperty(name='Name', maxlen=71, options={'SKIP_SAVE'})
+
+    contents: EnumProperty(name='Contents', options={'SKIP_SAVE'}, items=[
+        ('GENERATOR', 'Generator Only', 'Save the procedural settings without materials, images or objects'),
+        ('FULL', 'Full Terrain', 'Include materials, packed images, guides, paint and scatter objects')],
+        default='FULL')
 
     @classmethod
     def description(cls, context, props):
@@ -9430,7 +9584,15 @@ class TSG_OT_terrain_preset(bpy.types.Operator):
             return self.execute(context)
         wm = context.window_manager
         self.title = '' if self.action == 'SAVE' else wm.tsg_terrain_preset
-        return wm.invoke_props_dialog(self, width=350, title='Terrain Presets',
+        if self.action == 'SAVE':
+            self.contents = 'GENERATOR'
+        elif self.action == 'REPLACE':
+            try:
+                self.contents = 'GENERATOR' if _generator_only(file_for(self.title)) else 'FULL'
+            except (OSError, RuntimeError, ValueError) as exc:
+                self.report({'ERROR'}, str(exc))
+                return {'CANCELLED'}
+        return wm.invoke_props_dialog(self, width=385, title='Terrain Presets',
             confirm_text={'SAVE': 'Save Terrain', 'REPLACE': 'Overwrite Preset', 'ARCHIVE': 'Move to Archive'}[self.action])
 
     def draw(self, context):
@@ -9438,8 +9600,13 @@ class TSG_OT_terrain_preset(bpy.types.Operator):
             self.layout.prop(self, 'title')
         else:
             self.layout.label(text=self.title, icon='PRESET')
-        if self.action != 'ARCHIVE':
-            self.layout.label(text='Keep external textures on disk.', icon='INFO')
+        if self.action in {'SAVE', 'REPLACE'}:
+            self.layout.row().prop(self, 'contents', expand=True)
+            if self.contents == 'GENERATOR':
+                self.layout.label(text='No materials, textures or image masks.', icon='INFO')
+                self.layout.label(text='Guides, paint and scatter objects are omitted.')
+            else:
+                self.layout.label(text='Includes packed images. Keep external files.', icon='INFO')
         if self.action != 'SAVE':
             self.layout.label(text='File changes cannot be undone with Ctrl+Z.')
 
@@ -9453,8 +9620,13 @@ class TSG_OT_terrain_preset(bpy.types.Operator):
                 name = self.title.strip()
             path = file_for(name, self.action == 'SAVE')
             if self.action in {'SAVE', 'REPLACE'}:
-                save(context.active_object, path, self.action == 'REPLACE')
-                self.report({'INFO'}, 'Saved terrain preset “' + name + '”.')
+                if self.action == 'REPLACE' and not self.properties.is_property_set('contents'):
+                    self.contents = 'GENERATOR' if _generator_only(path) else 'FULL'
+                save(context.active_object, path, self.action == 'REPLACE',
+                     generator_only=self.contents == 'GENERATOR')
+                size = path.stat().st_size
+                label = f'{size / 1024:.0f} KiB' if size < 1048576 else f'{size / 1048576:.1f} MiB'
+                self.report({'INFO'}, f'Saved terrain preset “{name}” ({label}).')
             elif self.action == 'LOAD':
                 load(context, path)
             elif self.action == 'ARCHIVE':
