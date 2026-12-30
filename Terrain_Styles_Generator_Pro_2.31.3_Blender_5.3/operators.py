@@ -136,6 +136,39 @@ def apply_recipe(obj, preset: str, reset_common: bool = True, *, keep_surface: b
         if old.get('tsg_layered') or old.get('tsg_outcrop_surface'): layer_materials.discard_composite(old)
         else: bpy.data.materials.remove(old)
 
+def create_terrain(collection, preset):
+    """Create an editable generator without depending on selection or viewport state."""
+    from . import template
+    dunes = preset == dune_field.PRESET
+    mesh = bpy.data.meshes.new('TSG Terrain Base')
+    obj = group = None
+    try:
+        mesh.uv_layers.new(name='UVMap')
+        obj = bpy.data.objects.new('Dune Field' if dunes else 'Terrain Styles', mesh)
+        collection.objects.link(obj)
+        ensure_scatter_groups(obj)
+        group = template.create()
+        group['tsg_generator'] = True
+        group['tsg_version'] = GENERATOR_VERSION
+        mod = obj.modifiers.new('Terrain Geometry', 'NODES')
+        mod.node_group = group
+        if dunes:
+            for axis in 'XY':
+                set_input(mod, 'Size ' + axis, dune_field.SIZE)
+                set_input(mod, 'Vertices ' + axis, dune_field.RESOLUTION)
+            set_input(mod, adaptive_topology.ON, False)
+        apply_recipe(obj, preset)
+        return obj
+    except Exception:
+        if obj:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        if not mesh.users:
+            bpy.data.meshes.remove(mesh)
+        if group and not group.users:
+            bpy.data.node_groups.remove(group)
+        raise
+
+
 class TSG_OT_generate(bpy.types.Operator):
     bl_idname='mesh.tsg_generate'; bl_label='Generate Terrain'; bl_description='Create a procedural Geometry Nodes terrain'; bl_options={'REGISTER','UNDO'}
     dunes: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
@@ -145,30 +178,29 @@ class TSG_OT_generate(bpy.types.Operator):
         return context.mode == 'OBJECT'
 
     def execute(self, context):
-        obj=None; group=None
+        obj = None
         try:
-            mesh=bpy.data.meshes.new('TSG Terrain Base'); mesh.uv_layers.new(name='UVMap'); obj=bpy.data.objects.new('Terrain Styles',mesh)
-            context.collection.objects.link(obj); obj.location=context.scene.cursor.location
-            for item in context.selected_objects: item.select_set(False)
-            obj.select_set(True); context.view_layer.objects.active=obj
-            ensure_scatter_groups(obj)
-            from . import template
-            group=template.create(); group['tsg_generator']=True; group['tsg_version']=GENERATOR_VERSION; mod=obj.modifiers.new('Terrain Geometry','NODES'); mod.node_group=group
-            if self.dunes:
-                obj.name = 'Dune Field'
-                for axis in 'XY':
-                    set_input(mod, 'Size ' + axis, dune_field.SIZE)
-                    set_input(mod, 'Vertices ' + axis, dune_field.RESOLUTION)
-                set_input(mod, adaptive_topology.ON, False)
-            apply_recipe(obj, dune_field.PRESET if self.dunes else presets.DEFAULT['REALISTIC'])
+            preset = dune_field.PRESET if self.dunes else presets.DEFAULT['REALISTIC']
+            obj = create_terrain(context.collection, preset)
+            obj.location = context.scene.cursor.location
+            for item in context.selected_objects:
+                item.select_set(False)
+            obj.select_set(True)
+            context.view_layer.objects.active = obj
             vegetation.initialize(context, obj)
-            self.report({'INFO'},'Procedural terrain created'); return {'FINISHED'}
+            self.report({'INFO'}, 'Procedural terrain created')
+            return {'FINISHED'}
         except Exception as exc:
             if obj:
-                mesh=obj.data; bpy.data.objects.remove(obj,do_unlink=True)
-                if mesh.users==0: bpy.data.meshes.remove(mesh)
-            if group and group.users==0: bpy.data.node_groups.remove(group)
-            self.report({'ERROR'},f'Terrain generation failed: {exc}'); return {'CANCELLED'}
+                mesh, group = obj.data, modifier(obj).node_group
+                bpy.data.objects.remove(obj, do_unlink=True)
+                if not mesh.users:
+                    bpy.data.meshes.remove(mesh)
+                if not group.users:
+                    bpy.data.node_groups.remove(group)
+            self.report({'ERROR'}, f'Terrain generation failed: {exc}')
+            return {'CANCELLED'}
+
 
 class TSG_OT_style(bpy.types.Operator):
     bl_idname='object.tsg_style'; bl_label='Apply Style'; bl_description='Apply style defaults and create its material'; bl_options={'REGISTER','UNDO'}

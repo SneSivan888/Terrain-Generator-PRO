@@ -8,9 +8,10 @@ import bpy
 from bpy.props import EnumProperty, StringProperty
 
 from . import asset_scatter, custom_materials, material_presets, operators as ops
-from . import preview, road_tools, vegetation
+from . import generator_settings, preview, road_tools, vegetation
 
 PREFIX = 'TSG_Terrain_1_'
+SETTINGS_PREFIX = PREFIX + 'Settings_'
 EXT = '.terrain.blend'
 
 
@@ -55,7 +56,13 @@ def _members(obj):
     return members
 
 
-def save(obj, path, overwrite=False):
+def _generator_only(path):
+    # Read just the library catalog, without appending any assets.
+    with bpy.data.libraries.load(str(path)) as (source, _):
+        return any(name.startswith(SETTINGS_PREFIX) for name in source.collections)
+
+
+def save(obj, path, overwrite=False, *, generator_only=False):
     if not ops.modifier(obj) or obj.mode != 'OBJECT':
         raise ValueError('Select a procedural terrain in Object Mode.')
     if vegetation.preview_name(ops.modifier(obj)) or obj.tsg_landscape.preview_mask:
@@ -64,17 +71,22 @@ def save(obj, path, overwrite=False):
         raise ValueError('The selected preset no longer exists.')
     if not overwrite and path.exists():
         raise ValueError('This name is in use. Choose another or use Overwrite.')
-    preview.finish(obj)
-    # Store the actual editable object, including its modifier stack, rather
-    # than baking geometry or reconstructing node sockets by display name.
     temp = path.with_name(uuid4().hex + '.blend')
-    collection = bpy.data.collections.new(PREFIX + uuid4().hex)
+    prefix = SETTINGS_PREFIX if generator_only else PREFIX
+    collection = bpy.data.collections.new(prefix + uuid4().hex)
     try:
-        collection['tsg_terrain'] = obj
-        for member in _members(obj):
-            collection.objects.link(member)
+        if generator_only:
+            # Linking even the base mesh would pull in packed textures.
+            collection['tsg_settings'] = generator_settings.encode(obj)
+        else:
+            preview.finish(obj)
+            collection['tsg_terrain'] = obj
+            for member in _members(obj):
+                collection.objects.link(member)
         bpy.data.libraries.write(str(temp), {collection}, path_remap='ABSOLUTE', compress=True)
         with bpy.data.libraries.load(str(temp)) as (source, _):
+            if generator_only and (source.images or source.materials or source.objects):
+                raise ValueError('Unexpected assets in the generator preset.')
             if collection.name not in source.collections:
                 raise ValueError('The saved terrain collection could not be verified.')
         os.replace(temp, path)
@@ -98,13 +110,19 @@ def load(context, path):
     if not collection:
         raise ValueError('Could not read the terrain collection.')
     try:
-        obj = collection.get('tsg_terrain')
+        if collection.name.startswith(SETTINGS_PREFIX):
+            if collection.objects or collection.children:
+                raise ValueError('Unexpected assets in a generator preset.')
+            obj = generator_settings.create(collection, collection['tsg_settings'])
+            del collection['tsg_settings']
+        else:
+            obj = collection['tsg_terrain']
+            del collection['tsg_terrain']
         if not (isinstance(obj, bpy.types.Object) and obj.type == 'MESH'
                 and obj.name in collection.objects and ops.modifier(obj)):
             raise ValueError('Missing editable terrain in this preset.')
         if any(m.session_uid in before or not m.is_editable for m in collection.objects):
             raise ValueError('This preset contains linked objects. Make them local before saving.')
-        del collection['tsg_terrain']
         collection.name = path.name[:-len(EXT)]
         context.collection.children.link(collection)
         context.view_layer.update()
@@ -137,13 +155,18 @@ class TSG_OT_terrain_preset(bpy.types.Operator):
     bl_label = 'Terrain Presets'
     bl_options = {'UNDO'}
     action: EnumProperty(items=[
-        ('SAVE', 'Save as New', 'Save the selected editable terrain with its layers, materials and guides'),
+        ('SAVE', 'Save as New', 'Save generator settings or the complete editable terrain'),
         ('REPLACE', 'Overwrite', 'Replace the selected terrain preset on disk'),
         ('PICK', 'Select', 'Select a preset'),
         ('LOAD', 'Create from Preset', 'Create an independent editable landscape at the 3D cursor'),
         ('ARCHIVE', 'Archive', 'Move the preset to the Archive folder'),
         ('FOLDER', 'Open Folder', 'Open the local terrain preset library')])
     title: StringProperty(name='Name', maxlen=71, options={'SKIP_SAVE'})
+
+    contents: EnumProperty(name='Contents', options={'SKIP_SAVE'}, items=[
+        ('GENERATOR', 'Generator Only', 'Save the procedural settings without materials, images or objects'),
+        ('FULL', 'Full Terrain', 'Include materials, packed images, guides, paint and scatter objects')],
+        default='FULL')
 
     @classmethod
     def description(cls, context, props):
@@ -154,7 +177,15 @@ class TSG_OT_terrain_preset(bpy.types.Operator):
             return self.execute(context)
         wm = context.window_manager
         self.title = '' if self.action == 'SAVE' else wm.tsg_terrain_preset
-        return wm.invoke_props_dialog(self, width=350, title='Terrain Presets',
+        if self.action == 'SAVE':
+            self.contents = 'GENERATOR'
+        elif self.action == 'REPLACE':
+            try:
+                self.contents = 'GENERATOR' if _generator_only(file_for(self.title)) else 'FULL'
+            except (OSError, RuntimeError, ValueError) as exc:
+                self.report({'ERROR'}, str(exc))
+                return {'CANCELLED'}
+        return wm.invoke_props_dialog(self, width=385, title='Terrain Presets',
             confirm_text={'SAVE': 'Save Terrain', 'REPLACE': 'Overwrite Preset', 'ARCHIVE': 'Move to Archive'}[self.action])
 
     def draw(self, context):
@@ -162,8 +193,13 @@ class TSG_OT_terrain_preset(bpy.types.Operator):
             self.layout.prop(self, 'title')
         else:
             self.layout.label(text=self.title, icon='PRESET')
-        if self.action != 'ARCHIVE':
-            self.layout.label(text='Keep external textures on disk.', icon='INFO')
+        if self.action in {'SAVE', 'REPLACE'}:
+            self.layout.row().prop(self, 'contents', expand=True)
+            if self.contents == 'GENERATOR':
+                self.layout.label(text='No materials, textures or image masks.', icon='INFO')
+                self.layout.label(text='Guides, paint and scatter objects are omitted.')
+            else:
+                self.layout.label(text='Includes packed images. Keep external files.', icon='INFO')
         if self.action != 'SAVE':
             self.layout.label(text='File changes cannot be undone with Ctrl+Z.')
 
@@ -177,8 +213,13 @@ class TSG_OT_terrain_preset(bpy.types.Operator):
                 name = self.title.strip()
             path = file_for(name, self.action == 'SAVE')
             if self.action in {'SAVE', 'REPLACE'}:
-                save(context.active_object, path, self.action == 'REPLACE')
-                self.report({'INFO'}, 'Saved terrain preset “' + name + '”.')
+                if self.action == 'REPLACE' and not self.properties.is_property_set('contents'):
+                    self.contents = 'GENERATOR' if _generator_only(path) else 'FULL'
+                save(context.active_object, path, self.action == 'REPLACE',
+                     generator_only=self.contents == 'GENERATOR')
+                size = path.stat().st_size
+                label = f'{size / 1024:.0f} KiB' if size < 1048576 else f'{size / 1048576:.1f} MiB'
+                self.report({'INFO'}, f'Saved terrain preset “{name}” ({label}).')
             elif self.action == 'LOAD':
                 load(context, path)
             elif self.action == 'ARCHIVE':

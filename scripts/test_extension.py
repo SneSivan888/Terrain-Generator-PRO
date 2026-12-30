@@ -845,6 +845,55 @@ def test_terrain_presets(bpy, addon):
     assert name not in library.names()
     print("Terrain preset round trip, independent guides, layers, masks and archive passed", flush=True)
 
+    # A packed material image and a generated raster must never be embedded
+    # in the small preset, even through indirect Blender data-block links.
+    import numpy as np
+    from terrain_styles_53 import heightmaps
+    with TemporaryDirectory() as folder:
+        texture = Path(folder) / "packed.png"
+        texture.write_bytes(heightmaps.encode_png(np.random.default_rng(42).random((512, 512))))
+        image = bpy.data.images.load(str(texture))
+        image.pack()
+        node = copy.active_material.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = image
+    copy.tsg_heightmap.resolution = "256"
+    copy.tsg_heightmap.seed = 83
+    heightmaps.generate(copy, True)
+    ops.set_input(mod2, "Heightmap Relief", 4.)
+    copy.tsg_performance.edit_percent = 36
+    layer = copy.tsg_relief.layers[0]
+    layer.warp_x.roughness = .81
+    layer.use_radius = True
+    layer.name = "Coast • detail"
+    assert preset(action="SAVE", title=name, contents="FULL") == {"FINISHED"}
+    full_size = path.stat().st_size
+    with bpy.data.libraries.load(str(path)) as (source, _):
+        assert image.name in source.images
+    assert preset(action="REPLACE", contents="GENERATOR") == {"FINISHED"}
+    assert preset(action="REPLACE") == {"FINISHED"}
+    assert path.stat().st_size < full_size / 2
+    with bpy.data.libraries.load(str(path)) as (source, _):
+        assert not (source.images or source.materials or source.objects or source.node_groups)
+    assert node.image == image and image.packed_file
+    before = coords(copy)
+    assert preset(action="LOAD") == {"FINISHED"}
+    fresh = bpy.context.object
+    fresh_mod = ops.modifier(fresh)
+    assert fresh != copy and fresh.active_material != copy.active_material
+    assert ops.socket(fresh_mod, "Road Curve").value is None
+    assert ops.socket(fresh_mod, "Heightmap Image").value != ops.socket(mod2, "Heightmap Image").value
+    assert fresh.tsg_heightmap.seed == 83 and fresh.tsg_performance.edit_percent == 36
+    assert ops.socket(fresh_mod, "Enable Wet Shoreline").value
+    restored = fresh.tsg_relief.layers[0]
+    assert restored.uid != layer.uid and restored.name == layer.name and not restored.scatter_group
+    assert restored.warp_x.roughness == layer.warp_x.roughness and restored.use_radius
+    assert coords(fresh) == before
+    for terrain in (fresh, copy):
+        terrain.tsg_extent.size_x = 74.
+    assert coords(fresh) == coords(copy)
+    assert preset(action="ARCHIVE") == {"FINISHED"}
+    print("Generator-only preset, packed image exclusion and procedural rebuild passed", flush=True)
+
 
 def test_extended_heightmap(bpy, addon):
     """The base image covers the whole landscape even when the noise stays anchored."""

@@ -1,4 +1,4 @@
-# Terrain Styles Generator Pro 2.33.3
+# Terrain Styles Generator Pro 2.33.6
 
 Build procedural landscapes in Blender 5.3 with Geometry Nodes, layered materials, editable paths and scatter masks.
 
@@ -45,11 +45,15 @@ Lower resolutions can change the appearance of erosion, masks, scatter and narro
 
 ## Terrain Presets
 
-1. Select the procedural landscape in Object Mode. End mask previews. Open **Terrain Presets** below **Generate Terrain**, click **Save as New** and enter a name.
+1. Select the procedural landscape in Object Mode. End mask previews. Open **Terrain Presets** below **Generate Terrain**, click **Save as New**, enter a name and choose what to include.
 2. Place the 3D cursor at the desired location. Select the saved terrain and choose **Create from Preset**. Blender creates a new editable collection. The original terrain stays in place, so move the cursor first to avoid overlap.
 3. Edit the new landscape independently. **Overwrite** updates the selected preset after confirmation. The trash button moves it into the **Archive** subfolder. The folder button opens the library for backup. File changes are independent of Blender undo.
 
-Each preset stores the terrain object, its Geometry Nodes and performance settings, layers, masks, water, materials, road and outcrop guides, paint data and native asset scatter children. Packed images travel with the preset. Keep external textures and linked libraries available. Separate third-party scatter systems and scene lighting are outside the preset. To reuse just the surface on a different landscape, choose **Material Presets**.
+**Generator Only** is selected in the new preset dialog. It saves the style, grid and spacing, noise, adjustments, terrain layers and procedural masks, water, performance and heightmap settings. Loading builds a fresh generator with the style’s default materials and recalculates built-in heightmaps from their settings. The file contains no images or materials. Reassign external heightmaps and image masks after loading. Terrain that depends on guide curves, paint or custom node edits can look different.
+
+**Full Terrain** saves the editable object and its node tree, modifier stack, materials, packed images, guides, paint and native asset scatter children. Keep external textures and linked libraries available. Separate third-party scatter systems and scene lighting are outside the preset.
+
+**Overwrite** starts with the saved preset’s mode. To make a smaller copy of an existing terrain, load it and use **Save as New → Generator Only** with a different name. The original file stays intact. To reuse just the surface, choose **Material Presets**.
 
 ## Extend a landscape
 
