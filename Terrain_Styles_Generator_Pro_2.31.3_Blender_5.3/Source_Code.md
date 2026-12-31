@@ -3,7 +3,7 @@
 ```toml
 schema_version = "1.0.0"
 id = "terrain_styles_53"
-version = "2.33.6"
+version = "2.33.9"
 name = "Terrain Styles Generator Pro"
 tagline = "Build layered terrain with editable paths and scatter masks"
 maintainer = "Terrain Styles contributors"
@@ -3130,6 +3130,7 @@ import bpy
 from . import outcrop, curve_fields, terrain_processes as process, paint_masks
 
 GRASS = 'GeoScatter_Grass'
+DRY_GRASS = 'GeoScatter_Grass_All_Dry_Land'
 LOWGROUND = 'GeoScatter_LowGround'
 PREVIEW_MAT = 'Vegetation Preview Material'
 PREVIEW_ON = 'Vegetation Preview'
@@ -3169,7 +3170,7 @@ GROUPS = (ROCK, HIGH, LOW, BEACH, SHALLOW, TRANSITION, BED, ROAD, ROAD_ONLY,
           outcrop.GROUP, outcrop.FOOT, outcrop.FACES, outcrop.SUMMIT, process.SCREE, process.EXPOSURE,
           paint_masks.STONES, paint_masks.PLANTS, RUNOFF)
 MASK_ITEMS = [(name, name.removeprefix('GeoScatter_').replace('_',' '), name)
-              for name in (GRASS, 'GeoScatter_Shore_Stones', *GROUPS, LOWGROUND)]
+              for name in (GRASS, 'GeoScatter_Shore_Stones', *GROUPS, LOWGROUND, DRY_GRASS)]
 # Separate shader names survive conversion of the artist-facing fields to deform groups.
 SHADER = {LOW: 'tsg_layer_lowlands', HIGH: 'tsg_layer_highlands', ROCK: 'tsg_layer_rock',
           TRANSITION: 'tsg_layer_shore', BED: 'tsg_layer_bed'}
@@ -3272,6 +3273,99 @@ def mask_tools(tree):
         rows.clear()
 
     return new, plug, calc, ramp, choose, section
+
+
+# Appended after the existing modifier inputs to preserve animated socket IDs.
+WATER_FADE = 'Dry Grass Water Fade'
+ROAD_FADE = 'Dry Grass Road Fade'
+BEACH_BLEND = 'Beach Terrain Blend'
+EXCLUDE_BEACH = 'Dry Grass Exclude Beach'
+FOLLOW_BEACH_BLEND = 'Dry Grass Follow Terrain Blend'
+TRANSITIONS = [
+    (WATER_FADE, 'NodeSocketFloat', 0., 0., 1000.),
+    (ROAD_FADE, 'NodeSocketFloat', 0., 0., 1000.),
+    (BEACH_BLEND, 'NodeSocketFloat', 1., 0., 1.),
+    (EXCLUDE_BEACH, 'NodeSocketBool', False, None, None),
+    (FOLLOW_BEACH_BLEND, 'NodeSocketBool', False, None, None),
+]
+
+
+def attach_transitions(tree, controls):
+    """Extend the original masks in place, including on existing terrains."""
+    if not tree.get('tsg_edge_transitions'):
+        _attach_fades(tree, controls)
+    if tree.get('tsg_grass_beach'):
+        return
+
+    # Grass is stored before the beach attribute. Reuse its source field
+    # directly so the exclusion follows the material region on this mesh.
+    stores = {n.inputs['Name'].default_value: n for n in tree.nodes
+              if n.bl_idname == 'GeometryNodeStoreNamedAttribute'}
+    shore = stores[SHADER[TRANSITION]].inputs['Value'].links[0].from_socket
+    port = stores[DRY_GRASS].inputs['Value']
+    grass = port.links[0].from_socket
+    new, plug, calc, _, choose, section = mask_tools(tree)
+    section('Grass • Beach exclusion', (6000, -19200))
+    # Clear all corners on faces touching sand to avoid interpolating
+    # nonzero density onto a beach between vertices.
+    contact = calc('GREATER_THAN', 'Beach coverage', 0, shore, 0.)
+    for col, domain in enumerate(('POINT', 'FACE'), 1):
+        sample = new('GeometryNodeFieldOnDomain', 'Beach on ' + domain.lower(), col)
+        sample.data_type, sample.domain = 'FLOAT', domain
+        plug(contact, sample.inputs['Value'])
+        contact = sample.outputs['Value']
+    clear = calc('LESS_THAN', 'Outside beach', 3, contact, .000001)
+    blend = calc('SUBTRACT', 'Remaining land coverage', 3, 1., shore)
+    available = choose('Follow terrain blend', 4, controls[FOLLOW_BEACH_BLEND], clear, blend)
+    reduced = calc('MULTIPLY', 'Grass outside sand', 5, grass, available)
+    plug(choose('Exclude beach', 6, controls[EXCLUDE_BEACH], grass, reduced), port)
+    tree['tsg_grass_beach'] = True
+
+
+def _attach_fades(tree, controls):
+    nodes = {n.label: n for n in tree.nodes if n.label}
+    new, plug, calc, ramp, choose, section = mask_tools(tree)
+    section('Grass • Shore and road transitions', (4350, -19200))
+    store = nodes[DRY_GRASS]
+    port = store.inputs['Value']
+    # Preserve the hard face exclusions even with very wide fades. Reuse
+    # the projected distances so steep slopes do not stretch the bands.
+    safe = port.links[0].from_socket
+
+    def fade(label, width, valid, distance):
+        enabled = calc('GREATER_THAN', label + ' fade enabled', 1, width, 0.)
+        active = calc('MULTIPLY', label + ' in use', 2, valid, enabled)
+        weight = ramp(label + ' density', 2, distance, 0., width)
+        return choose(label + ' falloff', 3, active, 1., weight)
+
+    water = fade('Water', controls[WATER_FADE], nodes['Has nearby flooded mesh'].outputs[0],
+                 nodes['Distance to shoreline'].outputs['Distance'])
+    road_distance = nodes['Road scatter'].inputs['Value'].links[0].from_socket
+    beyond = calc('SUBTRACT', 'Beyond road shoulder and clearance', 0, road_distance,
+                  nodes['Road scatter fade end'].outputs[0])
+    road = fade('Road', controls[ROAD_FADE], nodes['Valid path on dry land'].outputs[0], beyond)
+    density = calc('MINIMUM', 'Nearest limiting edge', 4, water, road)
+    plug(calc('MULTIPLY', 'Dry grass with transitions', 5, safe, density), port)
+
+    # The material and the independent scatter profile each have a pair
+    # of ramps. Follow only the two unprefixed material inputs.
+    section('Beach • Landward blend', (4000, 3200))
+    blend = controls[BEACH_BLEND]
+    solid = calc('SUBTRACT', 'Full beach coverage', 0, 1., blend)
+    soft = calc('GREATER_THAN', 'Soft beach edge', 0, blend, 0.)
+    for key in ('Beach Width', 'Beach Rise'):
+        limit = controls[key]
+        edge = next(link.to_node for link in limit.links
+                    if link.to_node.type == 'MAP_RANGE' and link.to_socket.name == 'From Max')
+        distance = edge.inputs['Value'].links[0].from_socket
+        plug(calc('MULTIPLY', key + ' fade start', 1, limit, solid), edge.inputs['From Min'])
+        result = edge.outputs['Result']
+        targets = [link.to_socket for link in result.links]
+        hard = calc('LESS_THAN', key + ' hard edge', 1, distance, limit)
+        weight = choose(key + ' transition', 2, soft, hard, result)
+        for target in targets:
+            plug(weight, target)
+    tree['tsg_edge_transitions'] = True
 
 
 def store_landscape_masks(tree: bpy.types.NodeTree, geometry, controls, z, normal_z,
@@ -4430,7 +4524,7 @@ SCOPE = [('all','Entire Set','All regions including shared mapping and surface m
          ('water','Water','Water material only')]
 FIELDS = {
     'rock': ('Rock Slope Start','Rock Slope Fade','Deposit Start','Deposit Fade'),
-    'beach': ('Beach Width','Beach Rise','Shallow Depth','Bed Start Depth','Bed Fade Depth'),
+    'beach': ('Beach Width','Beach Rise',landscape_masks.BEACH_BLEND,'Shallow Depth','Bed Start Depth','Bed Fade Depth'),
     'low': tuple(k for k,*_ in landscape_masks.TEXTURE_LOWLAND)+('Runoff Texture Strength',),
     'high': ('Highland Start','Highland Fade'),
     'outcrop': ('Outcrop Texture Fade','Outcrop Foot End','Outcrop Summit Start',
@@ -5923,7 +6017,7 @@ SOCKETS = [
  ('UV Rotation Z', 'NodeSocketFloat', 0., -62.832, 62.832)] + outcrop.SOCKETS + terrain_processes.SOCKETS + paint_masks.SOCKETS + landscape_masks.TEXTURE_LOWLAND + [
  ('Runoff Image', 'NodeSocketImage', None, None, None),
  ('Runoff Texture Strength', 'NodeSocketFloat', 1., 0., 1.),
- ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS + dune_field.SOCKETS + wet_shoreline.SOCKETS
+ ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS + dune_field.SOCKETS + wet_shoreline.SOCKETS + landscape_masks.TRANSITIONS
 
 def input_ids(tree: bpy.types.NodeTree) -> dict[str, str]:
     return {s.name: s.identifier for s in tree.interface.items_tree if s.item_type == 'SOCKET' and s.in_out == 'INPUT'}
@@ -5935,6 +6029,16 @@ def _add_inputs(tree, specs):
             s.hide_in_modifier = True
         if default is not None: s.default_value = default
         if low is not None: s.min_value, s.max_value = low, high
+        if name in {landscape_masks.WATER_FADE, landscape_masks.ROAD_FADE}:
+            s.subtype = 'DISTANCE'
+            s.description = 'Distance to full grass density from the water or road edge. Zero keeps a hard edge'
+        if name == landscape_masks.EXCLUDE_BEACH:
+            s.description = 'Keep All Dry Land grass off the beach defined by Custom Material Beach'
+        if name == landscape_masks.FOLLOW_BEACH_BLEND:
+            s.description = 'Allow grass in the transition in proportion to the terrain visible through the sand'
+        if name == landscape_masks.BEACH_BLEND:
+            s.subtype = 'FACTOR'
+            s.description = 'Fraction of beach width and rise that blends into the terrain. Zero gives a sharp edge'
         if name in {'Wet Width', 'Patch Size'}:
             s.subtype = 'DISTANCE'
         if name in {'Wetness', 'Softness', 'Edge Variation', 'Darkening', 'Sheen'}:
@@ -5984,7 +6088,7 @@ def _upgrade_dune_field(tree, control, existing):
 
 def upgraded_group(old):
     """Preserve edits and socket identifiers on the preceding generator."""
-    if old.get('tsg_version') not in {19, 20, 21, 22, 23}:
+    if old.get('tsg_version') not in {19, 20, 21, 22, 23, 24, 25, 26}:
         return create_group()
     tree = old.copy()
     try:
@@ -5995,6 +6099,12 @@ def upgraded_group(old):
             raise ValueError('Missing terrain input or tsg_height node. The original mesh is intact.')
         port = target.inputs['Geometry']
         existing = input_ids(tree)
+        _add_inputs(tree, [spec for spec in landscape_masks.TRANSITIONS if spec[0] not in existing])
+        if old.get('tsg_version') >= 24:
+            # Keep existing wet shoreline, terrain layers and custom nodes.
+            vegetation_edges.attach_dry_grass(tree)
+            landscape_masks.attach_transitions(tree, control.outputs)
+            return tree
         _add_inputs(tree, [spec for spec in adaptive_topology.SOCKETS if spec[0] not in existing])
         if old.get('tsg_version') < 21:
             base = refined = port.links[0].from_socket
@@ -6012,6 +6122,8 @@ def upgraded_group(old):
             vegetation_edges.attach(tree, control.outputs)
         _upgrade_dune_field(tree, control, existing)
         _add_inputs(tree, [spec for spec in wet_shoreline.SOCKETS if spec[0] not in existing])
+        vegetation_edges.attach_dry_grass(tree)
+        landscape_masks.attach_transitions(tree, control.outputs)
         wet_shoreline.attach(tree, control.outputs)
         return tree
     except Exception:
@@ -6267,6 +6379,8 @@ def create_group() -> bpy.types.NodeTree:
             if n != frame and n.label in labels:
                 location=n.location.copy(); n.parent=frame; n.location=location
     vegetation_edges.attach(tree, inp.outputs)
+    vegetation_edges.attach_dry_grass(tree)
+    landscape_masks.attach_transitions(tree, inp.outputs)
     wet_shoreline.attach(tree, inp.outputs)
     return tree
 ```
@@ -6322,13 +6436,15 @@ def ensure_uv_layer(obj) -> None:
     if obj.type=='MESH' and not obj.data.uv_layers.get('UVMap'):
         obj.data.uv_layers.new(name='UVMap')
 
-MASK_NAMES = (landscape_masks.GRASS, landscape_masks.LOWGROUND)
+MASK_NAMES = (landscape_masks.GRASS, landscape_masks.LOWGROUND, landscape_masks.DRY_GRASS)
 LEGACY_MASKS = (nodes_builder.STONE_GROUP, *landscape_masks.GROUPS)
-GENERATOR_VERSION = 24
+GENERATOR_VERSION = 27
 
 def ensure_scatter_groups(obj: bpy.types.Object) -> None:
     for name in MASK_NAMES:
         if obj.vertex_groups.get(name) is None:
+            if obj.data.users > 1:
+                obj.data = obj.data.copy()
             obj.vertex_groups.new(name=name)
 
 def has_landscape(obj: bpy.types.Object) -> bool:
@@ -10235,7 +10351,7 @@ class TSG_PT_panel(bpy.types.Panel):
             return
         layout.label(text=obj.name, icon='OBJECT_DATA')
         if operators.TSG_OT_upgrade.poll(context):
-            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Wet Shoreline', icon='FILE_REFRESH')
+            layout.operator('object.tsg_upgrade', text='Upgrade Terrain', icon='FILE_REFRESH')
         preview = vegetation.preview_name(mod)
         if preview:
             title = next((layer.name for layer in obj.tsg_relief.layers
@@ -10643,6 +10759,12 @@ class RegionPanel:
         if body:
             body.use_property_split = True
             draw_inputs(body, mod, self.fields)
+            if self.zone == 'beach':
+                if landscape_masks.BEACH_BLEND in nodes_builder.input_ids(mod.node_group):
+                    body.prop(operators.socket(mod, landscape_masks.BEACH_BLEND), 'value',
+                              text='Terrain Blend', slider=True)
+                else:
+                    body.operator('object.tsg_upgrade', text='Upgrade Terrain for Terrain Blend')
 
 
 class TSG_PT_custom_rock(RegionPanel, bpy.types.Panel):
@@ -10749,8 +10871,8 @@ class TSG_PT_scatter_masks(bpy.types.Panel):
         layout = self.layout
         mod = operators.modifier(obj)
         updated = 'Grass Soft Rock' in nodes_builder.input_ids(mod.node_group)
-        if not updated:
-            layout.operator('object.tsg_upgrade', text='Upgrade Terrain', icon='FILE_REFRESH')
+        if operators.TSG_OT_upgrade.poll(context):
+            layout.operator('object.tsg_upgrade', text='Upgrade Terrain for Beach Exclusion', icon='FILE_REFRESH')
         if not vegetation.ready(mod):
             return
         current = vegetation.preview_name(mod)
@@ -10795,13 +10917,31 @@ class TSG_PT_scatter_masks(bpy.types.Panel):
         if operators.socket(mod, 'Show Water').value:
             shared.append(('Grass Shore Fade', 'Waterline Fade (m)'))
         if operators.socket(mod, 'Road Curve').value:
-            shared.append(('Road Scatter Margin', 'Road Clearance (m)'))
+            draw_inputs(layout, mod, [('Road Scatter Margin', 'Road Clearance (m)')])
         if operators.socket(mod, 'Show Outcrop').value:
             shared.append(('Outcrop Grass Clearance', 'Rock Outcrop Clearance'))
         if shared:
             box = layout.box()
-            box.label(text='Shared by Both Masks')
+            box.label(text='Grass and LowGround')
             draw_inputs(box, mod, shared)
+
+        if mod.node_group.get('tsg_version', 0) >= 25:
+            head, body = layout.panel('tsg_scatter_dry_grass', default_closed=False)
+            head.label(text='Grass • All Dry Land', icon='GROUP_VERTEX')
+            if body:
+                body.label(text=landscape_masks.DRY_GRASS)
+                preview(body, 'DRY_GRASS', landscape_masks.DRY_GRASS)
+                if mod.node_group.get('tsg_version', 0) >= 26:
+                    draw_inputs(body, mod, [(landscape_masks.WATER_FADE, 'Water Fade (m)'),
+                                            (landscape_masks.ROAD_FADE, 'Road Fade (m)')])
+                if mod.node_group.get('tsg_version', 0) >= 27:
+                    exclude = operators.socket(mod, landscape_masks.EXCLUDE_BEACH)
+                    body.prop(exclude, 'value', text='Exclude Beach')
+                    if exclude.value:
+                        body.prop(operators.socket(mod, landscape_masks.FOLLOW_BEACH_BLEND),
+                                  'value', text='Follow Terrain Blend')
+                        if not operators.socket(mod, 'Show Water').value:
+                            body.label(text='Enable Show Water to see the beach.', icon='INFO')
 
         head, body = layout.panel('tsg_scatter_grass', default_closed=False)
         head.label(text='Grass', icon='GROUP_VERTEX')
@@ -11227,7 +11367,8 @@ class TSG_OT_vegetation(bpy.types.Operator):
         ('GRASS', 'Grass', 'Show actual Grass weights in the viewport'),
         ('LOWGROUND', 'LowGround', 'Show actual LowGround weights in the viewport'),
         ('END', 'End Mask Preview', 'Restore Original Material'),
-        ('TOPOLOGY', 'Preview Topology', 'Show Slope Subdivision')])
+        ('TOPOLOGY', 'Preview Topology', 'Show Slope Subdivision'),
+        ('DRY_GRASS', 'Grass • All Dry Land', 'Show all terrain outside water and roads')])
 
     @classmethod
     def description(cls, context, props):
@@ -11246,10 +11387,9 @@ class TSG_OT_vegetation(bpy.types.Operator):
                 self.report({'WARNING'}, 'Terrain height is missing.')
                 return {'CANCELLED'}
             return {'FINISHED'}
-        name = masks.GRASS if self.action == 'GRASS' else masks.LOWGROUND
-        if self.action == 'TOPOLOGY':
-            name = topo.LEVEL
-        toggle_preview(context, obj, '' if self.action == 'END' else name)
+        names = {'GRASS': masks.GRASS, 'LOWGROUND': masks.LOWGROUND, 'DRY_GRASS': masks.DRY_GRASS,
+                 'TOPOLOGY': topo.LEVEL, 'END': ''}
+        toggle_preview(context, obj, names[self.action])
         return {'FINISHED'}
 
 
@@ -11289,7 +11429,7 @@ class TSG_OT_grass_easing(bpy.types.Operator):
 
 class TSG_OT_clean_vegetation_groups(bpy.types.Operator):
     bl_idname = 'object.tsg_clean_vegetation_groups'
-    bl_label = 'Keep Only Grass and LowGround'
+    bl_label = 'Remove Legacy Vertex Groups'
     bl_description = 'Remove old empty generator groups. Original Geometry Nodes named attributes remain available'
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -11369,6 +11509,31 @@ def noise_pattern(title, lg, new, plug, calc, ramp, choose):
     weight = choose('Invert noise', 9, lg('Invert'), weight, calc('SUBTRACT', 'Inverse', 8, 1., weight))
     patches = choose('Optional patches', 10, lg('Noise'), 1., weight)
     return patches
+
+
+def attach_dry_grass(tree):
+    """Reuse the water and road gates before any vegetation or material filters."""
+    stores = {n.inputs['Name'].default_value: n for n in tree.nodes
+              if n.bl_idname == 'GeometryNodeStoreNamedAttribute'}
+    if masks.DRY_GRASS in stores:
+        return
+    gates = {n.label: n for n in tree.nodes if n.label in {'Dry neighbourhood or water off', 'Off road'}}
+    grass = stores.get(masks.GRASS)
+    if len(gates) != 2 or not grass or not grass.inputs['Geometry'].is_linked:
+        raise ValueError('Missing grass, water or road nodes in this terrain.')
+    new, plug, calc, _, _, section = masks.mask_tools(tree)
+    section('Geo-Scatter • Grass on all dry land', (3500, -19200))
+    # These binary fields already protect faces across the waterline and
+    # road shoulders. Off road uses Road_Only, never the rock slope exclusion.
+    weight = calc('MULTIPLY', 'All dry land outside roads', 0,
+                  gates['Dry neighbourhood or water off'].outputs[0], gates['Off road'].outputs[0])
+    store = new('GeometryNodeStoreNamedAttribute', masks.DRY_GRASS, 1)
+    store.data_type, store.domain = 'FLOAT', 'POINT'
+    store.inputs['Name'].default_value = masks.DRY_GRASS
+    plug(weight, store.inputs['Value'])
+    port = grass.inputs['Geometry']
+    plug(port.links[0].from_socket, store.inputs['Geometry'])
+    plug(store.outputs['Geometry'], port)
 
 
 def attach(tree, controls):
