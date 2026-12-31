@@ -46,13 +46,15 @@ def ensure_uv_layer(obj) -> None:
     if obj.type=='MESH' and not obj.data.uv_layers.get('UVMap'):
         obj.data.uv_layers.new(name='UVMap')
 
-MASK_NAMES = (landscape_masks.GRASS, landscape_masks.LOWGROUND)
+MASK_NAMES = (landscape_masks.GRASS, landscape_masks.LOWGROUND, landscape_masks.DRY_GRASS)
 LEGACY_MASKS = (nodes_builder.STONE_GROUP, *landscape_masks.GROUPS)
-GENERATOR_VERSION = 24
+GENERATOR_VERSION = 27
 
 def ensure_scatter_groups(obj: bpy.types.Object) -> None:
     for name in MASK_NAMES:
         if obj.vertex_groups.get(name) is None:
+            if obj.data.users > 1:
+                obj.data = obj.data.copy()
             obj.vertex_groups.new(name=name)
 
 def has_landscape(obj: bpy.types.Object) -> bool:

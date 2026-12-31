@@ -31,7 +31,7 @@ SCOPE = [('all','Entire Set','All regions including shared mapping and surface m
          ('water','Water','Water material only')]
 FIELDS = {
     'rock': ('Rock Slope Start','Rock Slope Fade','Deposit Start','Deposit Fade'),
-    'beach': ('Beach Width','Beach Rise','Shallow Depth','Bed Start Depth','Bed Fade Depth'),
+    'beach': ('Beach Width','Beach Rise',landscape_masks.BEACH_BLEND,'Shallow Depth','Bed Start Depth','Bed Fade Depth'),
     'low': tuple(k for k,*_ in landscape_masks.TEXTURE_LOWLAND)+('Runoff Texture Strength',),
     'high': ('Highland Start','Highland Fade'),
     'outcrop': ('Outcrop Texture Fade','Outcrop Foot End','Outcrop Summit Start',

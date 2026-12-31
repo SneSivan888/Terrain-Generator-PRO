@@ -72,7 +72,7 @@ class TSG_PT_panel(bpy.types.Panel):
             return
         layout.label(text=obj.name, icon='OBJECT_DATA')
         if operators.TSG_OT_upgrade.poll(context):
-            layout.operator('object.tsg_upgrade', text='Upgrade Terrain • Wet Shoreline', icon='FILE_REFRESH')
+            layout.operator('object.tsg_upgrade', text='Upgrade Terrain', icon='FILE_REFRESH')
         preview = vegetation.preview_name(mod)
         if preview:
             title = next((layer.name for layer in obj.tsg_relief.layers
@@ -480,6 +480,12 @@ class RegionPanel:
         if body:
             body.use_property_split = True
             draw_inputs(body, mod, self.fields)
+            if self.zone == 'beach':
+                if landscape_masks.BEACH_BLEND in nodes_builder.input_ids(mod.node_group):
+                    body.prop(operators.socket(mod, landscape_masks.BEACH_BLEND), 'value',
+                              text='Terrain Blend', slider=True)
+                else:
+                    body.operator('object.tsg_upgrade', text='Upgrade Terrain for Terrain Blend')
 
 
 class TSG_PT_custom_rock(RegionPanel, bpy.types.Panel):
@@ -586,8 +592,8 @@ class TSG_PT_scatter_masks(bpy.types.Panel):
         layout = self.layout
         mod = operators.modifier(obj)
         updated = 'Grass Soft Rock' in nodes_builder.input_ids(mod.node_group)
-        if not updated:
-            layout.operator('object.tsg_upgrade', text='Upgrade Terrain', icon='FILE_REFRESH')
+        if operators.TSG_OT_upgrade.poll(context):
+            layout.operator('object.tsg_upgrade', text='Upgrade Terrain for Beach Exclusion', icon='FILE_REFRESH')
         if not vegetation.ready(mod):
             return
         current = vegetation.preview_name(mod)
@@ -632,13 +638,31 @@ class TSG_PT_scatter_masks(bpy.types.Panel):
         if operators.socket(mod, 'Show Water').value:
             shared.append(('Grass Shore Fade', 'Waterline Fade (m)'))
         if operators.socket(mod, 'Road Curve').value:
-            shared.append(('Road Scatter Margin', 'Road Clearance (m)'))
+            draw_inputs(layout, mod, [('Road Scatter Margin', 'Road Clearance (m)')])
         if operators.socket(mod, 'Show Outcrop').value:
             shared.append(('Outcrop Grass Clearance', 'Rock Outcrop Clearance'))
         if shared:
             box = layout.box()
-            box.label(text='Shared by Both Masks')
+            box.label(text='Grass and LowGround')
             draw_inputs(box, mod, shared)
+
+        if mod.node_group.get('tsg_version', 0) >= 25:
+            head, body = layout.panel('tsg_scatter_dry_grass', default_closed=False)
+            head.label(text='Grass • All Dry Land', icon='GROUP_VERTEX')
+            if body:
+                body.label(text=landscape_masks.DRY_GRASS)
+                preview(body, 'DRY_GRASS', landscape_masks.DRY_GRASS)
+                if mod.node_group.get('tsg_version', 0) >= 26:
+                    draw_inputs(body, mod, [(landscape_masks.WATER_FADE, 'Water Fade (m)'),
+                                            (landscape_masks.ROAD_FADE, 'Road Fade (m)')])
+                if mod.node_group.get('tsg_version', 0) >= 27:
+                    exclude = operators.socket(mod, landscape_masks.EXCLUDE_BEACH)
+                    body.prop(exclude, 'value', text='Exclude Beach')
+                    if exclude.value:
+                        body.prop(operators.socket(mod, landscape_masks.FOLLOW_BEACH_BLEND),
+                                  'value', text='Follow Terrain Blend')
+                        if not operators.socket(mod, 'Show Water').value:
+                            body.label(text='Enable Show Water to see the beach.', icon='INFO')
 
         head, body = layout.panel('tsg_scatter_grass', default_closed=False)
         head.label(text='Grass', icon='GROUP_VERTEX')

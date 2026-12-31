@@ -5,6 +5,7 @@ import bpy
 from . import outcrop, curve_fields, terrain_processes as process, paint_masks
 
 GRASS = 'GeoScatter_Grass'
+DRY_GRASS = 'GeoScatter_Grass_All_Dry_Land'
 LOWGROUND = 'GeoScatter_LowGround'
 PREVIEW_MAT = 'Vegetation Preview Material'
 PREVIEW_ON = 'Vegetation Preview'
@@ -44,7 +45,7 @@ GROUPS = (ROCK, HIGH, LOW, BEACH, SHALLOW, TRANSITION, BED, ROAD, ROAD_ONLY,
           outcrop.GROUP, outcrop.FOOT, outcrop.FACES, outcrop.SUMMIT, process.SCREE, process.EXPOSURE,
           paint_masks.STONES, paint_masks.PLANTS, RUNOFF)
 MASK_ITEMS = [(name, name.removeprefix('GeoScatter_').replace('_',' '), name)
-              for name in (GRASS, 'GeoScatter_Shore_Stones', *GROUPS, LOWGROUND)]
+              for name in (GRASS, 'GeoScatter_Shore_Stones', *GROUPS, LOWGROUND, DRY_GRASS)]
 # Separate shader names survive conversion of the artist-facing fields to deform groups.
 SHADER = {LOW: 'tsg_layer_lowlands', HIGH: 'tsg_layer_highlands', ROCK: 'tsg_layer_rock',
           TRANSITION: 'tsg_layer_shore', BED: 'tsg_layer_bed'}
@@ -147,6 +148,99 @@ def mask_tools(tree):
         rows.clear()
 
     return new, plug, calc, ramp, choose, section
+
+
+# Appended after the existing modifier inputs to preserve animated socket IDs.
+WATER_FADE = 'Dry Grass Water Fade'
+ROAD_FADE = 'Dry Grass Road Fade'
+BEACH_BLEND = 'Beach Terrain Blend'
+EXCLUDE_BEACH = 'Dry Grass Exclude Beach'
+FOLLOW_BEACH_BLEND = 'Dry Grass Follow Terrain Blend'
+TRANSITIONS = [
+    (WATER_FADE, 'NodeSocketFloat', 0., 0., 1000.),
+    (ROAD_FADE, 'NodeSocketFloat', 0., 0., 1000.),
+    (BEACH_BLEND, 'NodeSocketFloat', 1., 0., 1.),
+    (EXCLUDE_BEACH, 'NodeSocketBool', False, None, None),
+    (FOLLOW_BEACH_BLEND, 'NodeSocketBool', False, None, None),
+]
+
+
+def attach_transitions(tree, controls):
+    """Extend the original masks in place, including on existing terrains."""
+    if not tree.get('tsg_edge_transitions'):
+        _attach_fades(tree, controls)
+    if tree.get('tsg_grass_beach'):
+        return
+
+    # Grass is stored before the beach attribute. Reuse its source field
+    # directly so the exclusion follows the material region on this mesh.
+    stores = {n.inputs['Name'].default_value: n for n in tree.nodes
+              if n.bl_idname == 'GeometryNodeStoreNamedAttribute'}
+    shore = stores[SHADER[TRANSITION]].inputs['Value'].links[0].from_socket
+    port = stores[DRY_GRASS].inputs['Value']
+    grass = port.links[0].from_socket
+    new, plug, calc, _, choose, section = mask_tools(tree)
+    section('Grass • Beach exclusion', (6000, -19200))
+    # Clear all corners on faces touching sand to avoid interpolating
+    # nonzero density onto a beach between vertices.
+    contact = calc('GREATER_THAN', 'Beach coverage', 0, shore, 0.)
+    for col, domain in enumerate(('POINT', 'FACE'), 1):
+        sample = new('GeometryNodeFieldOnDomain', 'Beach on ' + domain.lower(), col)
+        sample.data_type, sample.domain = 'FLOAT', domain
+        plug(contact, sample.inputs['Value'])
+        contact = sample.outputs['Value']
+    clear = calc('LESS_THAN', 'Outside beach', 3, contact, .000001)
+    blend = calc('SUBTRACT', 'Remaining land coverage', 3, 1., shore)
+    available = choose('Follow terrain blend', 4, controls[FOLLOW_BEACH_BLEND], clear, blend)
+    reduced = calc('MULTIPLY', 'Grass outside sand', 5, grass, available)
+    plug(choose('Exclude beach', 6, controls[EXCLUDE_BEACH], grass, reduced), port)
+    tree['tsg_grass_beach'] = True
+
+
+def _attach_fades(tree, controls):
+    nodes = {n.label: n for n in tree.nodes if n.label}
+    new, plug, calc, ramp, choose, section = mask_tools(tree)
+    section('Grass • Shore and road transitions', (4350, -19200))
+    store = nodes[DRY_GRASS]
+    port = store.inputs['Value']
+    # Preserve the hard face exclusions even with very wide fades. Reuse
+    # the projected distances so steep slopes do not stretch the bands.
+    safe = port.links[0].from_socket
+
+    def fade(label, width, valid, distance):
+        enabled = calc('GREATER_THAN', label + ' fade enabled', 1, width, 0.)
+        active = calc('MULTIPLY', label + ' in use', 2, valid, enabled)
+        weight = ramp(label + ' density', 2, distance, 0., width)
+        return choose(label + ' falloff', 3, active, 1., weight)
+
+    water = fade('Water', controls[WATER_FADE], nodes['Has nearby flooded mesh'].outputs[0],
+                 nodes['Distance to shoreline'].outputs['Distance'])
+    road_distance = nodes['Road scatter'].inputs['Value'].links[0].from_socket
+    beyond = calc('SUBTRACT', 'Beyond road shoulder and clearance', 0, road_distance,
+                  nodes['Road scatter fade end'].outputs[0])
+    road = fade('Road', controls[ROAD_FADE], nodes['Valid path on dry land'].outputs[0], beyond)
+    density = calc('MINIMUM', 'Nearest limiting edge', 4, water, road)
+    plug(calc('MULTIPLY', 'Dry grass with transitions', 5, safe, density), port)
+
+    # The material and the independent scatter profile each have a pair
+    # of ramps. Follow only the two unprefixed material inputs.
+    section('Beach • Landward blend', (4000, 3200))
+    blend = controls[BEACH_BLEND]
+    solid = calc('SUBTRACT', 'Full beach coverage', 0, 1., blend)
+    soft = calc('GREATER_THAN', 'Soft beach edge', 0, blend, 0.)
+    for key in ('Beach Width', 'Beach Rise'):
+        limit = controls[key]
+        edge = next(link.to_node for link in limit.links
+                    if link.to_node.type == 'MAP_RANGE' and link.to_socket.name == 'From Max')
+        distance = edge.inputs['Value'].links[0].from_socket
+        plug(calc('MULTIPLY', key + ' fade start', 1, limit, solid), edge.inputs['From Min'])
+        result = edge.outputs['Result']
+        targets = [link.to_socket for link in result.links]
+        hard = calc('LESS_THAN', key + ' hard edge', 1, distance, limit)
+        weight = choose(key + ' transition', 2, soft, hard, result)
+        for target in targets:
+            plug(weight, target)
+    tree['tsg_edge_transitions'] = True
 
 
 def store_landscape_masks(tree: bpy.types.NodeTree, geometry, controls, z, normal_z,

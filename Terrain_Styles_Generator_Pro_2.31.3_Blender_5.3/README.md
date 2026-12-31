@@ -1,4 +1,4 @@
-# Terrain Styles Generator Pro 2.33.6
+# Terrain Styles Generator Pro 2.33.9
 
 Build procedural landscapes in Blender 5.3 with Geometry Nodes, layered materials, editable paths and scatter masks.
 
@@ -157,6 +157,10 @@ Draw a curve over the visible surface or select an existing Bézier, NURBS or Po
 
 Use a rock outcrop to add a formation to existing terrain. Adjust the wall, base and summit materials independently. For a ridge, draw a curve to guide its shape. Set the water level before tuning beach width, seabed depth and shoreline transitions. The water material and the terrain below it are separate.
 
+### Beach transition
+
+With **Show Water** enabled, open **Custom Material Beach → Coverage & Transitions**. **Width on land** and **Rise above water** set the outer limits of the beach. **Terrain Blend** controls the fraction of each limit that fades into the surrounding material. At 0 the edge is sharp. At 0.5 a 4 m beach starts blending after 2 m on level ground. At 1 the whole beach blends as in earlier versions. **Shallow depth** and the underwater bed remain independent.
+
 ### Wet Shoreline
 
 Wet Shoreline works with every terrain preset, including landscapes shaped by a heightmap. Select your terrain, open **Water**, and turn on **Show Water**. Set **Water Level** so the surface intersects the terrain. Expand **Wet Shoreline**, turn on **Enable Wet Shoreline**, and switch to Material Preview or Rendered shading.
@@ -218,7 +222,15 @@ Select a mesh in Object Mode and open **Terrain → Material Presets • Mesh**.
 
 Use **Edit Painted Mask** to paint weights on the guide, then **Back to Terrain** to inspect the result. Use **Add Asset Scatter** and **Set Scatter Mask** to distribute models. In a custom Geometry Nodes setup, read a float mask with **Named Attribute**, multiply it by the density of **Distribute Points on Faces** and connect the points to **Instance on Points**.
 
-Preview Grass and LowGround weights separately. **Copy from LowGround** copies the selected layer’s height, slope and noise settings once. Later vegetation changes are independent of texture masks. Positive **Rock Overlap** extends vegetation into rock. Negative values leave a gap. Adjust the fade width, noise and waterline clearance to soften edges. Check existing scatter assignments before removing old vertex groups.
+For grass across the whole terrain, open **Geo-Scatter Vertex Groups → Grass • All Dry Land** and click **Preview Mask**. Select `GeoScatter_Grass_All_Dry_Land` in Geo-Scatter. On an older terrain, click **Upgrade Terrain** first.
+
+The mask covers dry terrain at every elevation and slope, including rock. By default, the mask excludes water within the water plane and roads. Moving the road curve or changing the water level updates the mask. **Road Clearance** adds space beyond the road and its feathered edge. Vertices near crossing faces stay clear to prevent grass from spilling onto water or roads. Increase grid resolution for tighter edges. **Convert Terrain to Mesh** copies the current weights.
+
+Use **Water Fade** and **Road Fade** in **Grass • All Dry Land** to increase grass density gradually over a horizontal distance in metres. Both default to 0 for a hard edge. Road Fade starts beyond the road, its feather and **Road Clearance**. Where the bands overlap, the lower density wins. For example, try 2 m at the shore and 0.8 m along roads.
+
+Enable **Exclude Beach** to keep grass off the entire beach, including its blended edge. The boundary follows **Custom Material Beach → Coverage & Transitions**. For a softer edge, turn on **Follow Terrain Blend** as well. Full sand stays clear and grass gradually returns where the terrain shows through. With **Show Water** off, beach exclusion has no effect. Both switches start off.
+
+The original Grass and LowGround masks have independent previews. **Copy from LowGround** copies the selected layer’s height, slope and noise settings once. Later vegetation changes are independent of texture masks. Positive **Rock Overlap** extends vegetation into rock. Negative values leave a gap. Adjust the fade width, noise and waterline clearance to soften edges. Check existing scatter assignments before removing old vertex groups.
 
 ## Surface detail and mesh conversion
 

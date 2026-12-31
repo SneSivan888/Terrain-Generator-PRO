@@ -31,7 +31,7 @@ SOCKETS = [
  ('UV Rotation Z', 'NodeSocketFloat', 0., -62.832, 62.832)] + outcrop.SOCKETS + terrain_processes.SOCKETS + paint_masks.SOCKETS + landscape_masks.TEXTURE_LOWLAND + [
  ('Runoff Image', 'NodeSocketImage', None, None, None),
  ('Runoff Texture Strength', 'NodeSocketFloat', 1., 0., 1.),
- ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS + dune_field.SOCKETS + wet_shoreline.SOCKETS
+ ('Runoff Scatter Strength', 'NodeSocketFloat', 1., 0., 1.)] + landscape_masks.VEGETATION_SOCKETS + adaptive_topology.SOCKETS + vegetation_edges.SOCKETS + dune_field.SOCKETS + wet_shoreline.SOCKETS + landscape_masks.TRANSITIONS
 
 def input_ids(tree: bpy.types.NodeTree) -> dict[str, str]:
     return {s.name: s.identifier for s in tree.interface.items_tree if s.item_type == 'SOCKET' and s.in_out == 'INPUT'}
@@ -43,6 +43,16 @@ def _add_inputs(tree, specs):
             s.hide_in_modifier = True
         if default is not None: s.default_value = default
         if low is not None: s.min_value, s.max_value = low, high
+        if name in {landscape_masks.WATER_FADE, landscape_masks.ROAD_FADE}:
+            s.subtype = 'DISTANCE'
+            s.description = 'Distance to full grass density from the water or road edge. Zero keeps a hard edge'
+        if name == landscape_masks.EXCLUDE_BEACH:
+            s.description = 'Keep All Dry Land grass off the beach defined by Custom Material Beach'
+        if name == landscape_masks.FOLLOW_BEACH_BLEND:
+            s.description = 'Allow grass in the transition in proportion to the terrain visible through the sand'
+        if name == landscape_masks.BEACH_BLEND:
+            s.subtype = 'FACTOR'
+            s.description = 'Fraction of beach width and rise that blends into the terrain. Zero gives a sharp edge'
         if name in {'Wet Width', 'Patch Size'}:
             s.subtype = 'DISTANCE'
         if name in {'Wetness', 'Softness', 'Edge Variation', 'Darkening', 'Sheen'}:
@@ -92,7 +102,7 @@ def _upgrade_dune_field(tree, control, existing):
 
 def upgraded_group(old):
     """Preserve edits and socket identifiers on the preceding generator."""
-    if old.get('tsg_version') not in {19, 20, 21, 22, 23}:
+    if old.get('tsg_version') not in {19, 20, 21, 22, 23, 24, 25, 26}:
         return create_group()
     tree = old.copy()
     try:
@@ -103,6 +113,12 @@ def upgraded_group(old):
             raise ValueError('Missing terrain input or tsg_height node. The original mesh is intact.')
         port = target.inputs['Geometry']
         existing = input_ids(tree)
+        _add_inputs(tree, [spec for spec in landscape_masks.TRANSITIONS if spec[0] not in existing])
+        if old.get('tsg_version') >= 24:
+            # Keep existing wet shoreline, terrain layers and custom nodes.
+            vegetation_edges.attach_dry_grass(tree)
+            landscape_masks.attach_transitions(tree, control.outputs)
+            return tree
         _add_inputs(tree, [spec for spec in adaptive_topology.SOCKETS if spec[0] not in existing])
         if old.get('tsg_version') < 21:
             base = refined = port.links[0].from_socket
@@ -120,6 +136,8 @@ def upgraded_group(old):
             vegetation_edges.attach(tree, control.outputs)
         _upgrade_dune_field(tree, control, existing)
         _add_inputs(tree, [spec for spec in wet_shoreline.SOCKETS if spec[0] not in existing])
+        vegetation_edges.attach_dry_grass(tree)
+        landscape_masks.attach_transitions(tree, control.outputs)
         wet_shoreline.attach(tree, control.outputs)
         return tree
     except Exception:
@@ -375,5 +393,7 @@ def create_group() -> bpy.types.NodeTree:
             if n != frame and n.label in labels:
                 location=n.location.copy(); n.parent=frame; n.location=location
     vegetation_edges.attach(tree, inp.outputs)
+    vegetation_edges.attach_dry_grass(tree)
+    landscape_masks.attach_transitions(tree, inp.outputs)
     wet_shoreline.attach(tree, inp.outputs)
     return tree

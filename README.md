@@ -108,6 +108,21 @@ Combine height, slope, noise and painted masks to control where each material ap
 
 To place pebbles on a strip of sand, select a **Beach** layer and click **Preview Mask**. Adjust the mask until it covers the strip, then click **Create Geo-Scatter Mask**. In Geo-Scatter, choose the vertex group shown on the button as the density mask. Changes to **Mix Strength** update the weights. [Material mask guide](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Materials-and-Presets#use-a-material-mask-in-geo-scatter)
 
+### Grass along the shoreline
+
+![A winding turquoise lake framed by grass-covered hills and a narrow strip of pale sand.](images/grass-all-dry-land.png)
+
+*Grass covers the hills down to the sandy banks. The same density mask follows the shoreline as the water level changes.*
+
+Open **Terrain → Geo-Scatter Vertex Groups → Grass • All Dry Land** and click **Preview Mask**. In Geo-Scatter, select `GeoScatter_Grass_All_Dry_Land` as the density mask. For an existing terrain, click **Upgrade Terrain** first.
+
+| Open beach | Blended shoreline |
+| :--- | :--- |
+| ![A broad band of bare sand separates the grassy slopes from the water.](images/grass-open-beach.png) | ![Small tufts of grass break up the sandy edge and grow denser uphill.](images/grass-blended-shore.png) |
+| Turn on **Exclude Beach** to keep the whole beach clear, including the edge where sand blends into the hillside. | Also enable **Follow Terrain Blend** to let grass return gradually as the sand gives way to soil. |
+
+Set the beach width, rise and **Terrain Blend** under **Custom Material Beach → Coverage & Transitions**. In the grass panel, use **Water Fade** and **Road Fade** to adjust how far grass takes to reach full density along each edge. Try 2 m by the water and 0.8 m along roads.
+
 ### Wet Shoreline
 
 Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Width** and **Softness** to control how far the moisture spreads and how gradually it fades. Use **Edge Variation** and **Patch Size** to break up the edge. [Wet Shoreline guide](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Water-and-Wet-Shoreline)
@@ -129,7 +144,7 @@ Turn on **Show Water** and enable **Water → Wet Shoreline**. Adjust **Wet Widt
 ## Roads, vegetation and heightmap export
 
 - **Roads and ridges.** Draw a curve on the terrain, adjust its control points and tune the road shoulders or the profile of a rocky ridge.
-- **Vegetation.** Paint placement masks, scatter your own models and control how close vegetation grows to roads, water and exposed rock. Use Grass, LowGround or a live mask from a terrain or material layer in Geo-Scatter.
+- **Vegetation.** Paint placement masks, scatter your own models and control how close vegetation grows to roads, water and exposed rock. Use [Grass • All Dry Land](#grass-along-the-shoreline), Grass, LowGround or a live mask from a terrain or material layer in Geo-Scatter.
 - **Heightmaps.** Generate a heightmap, shape the slopes with thermal erosion and export the final elevation map as a PNG up to 4096 × 4096 pixels. [Fit a heightmap to a resized terrain](https://github.com/SneSivan888/Terrain-Generator-PRO/wiki/Heightmaps-and-Erosion#fit-a-heightmap-to-a-resized-terrain)
 - **Editable meshes.** Convert the terrain to a separate mesh, optionally bake displacement into its vertices and keep the original generator for revisions.
 

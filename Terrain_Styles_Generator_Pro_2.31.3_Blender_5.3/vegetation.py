@@ -151,7 +151,8 @@ class TSG_OT_vegetation(bpy.types.Operator):
         ('GRASS', 'Grass', 'Show actual Grass weights in the viewport'),
         ('LOWGROUND', 'LowGround', 'Show actual LowGround weights in the viewport'),
         ('END', 'End Mask Preview', 'Restore Original Material'),
-        ('TOPOLOGY', 'Preview Topology', 'Show Slope Subdivision')])
+        ('TOPOLOGY', 'Preview Topology', 'Show Slope Subdivision'),
+        ('DRY_GRASS', 'Grass • All Dry Land', 'Show all terrain outside water and roads')])
 
     @classmethod
     def description(cls, context, props):
@@ -170,10 +171,9 @@ class TSG_OT_vegetation(bpy.types.Operator):
                 self.report({'WARNING'}, 'Terrain height is missing.')
                 return {'CANCELLED'}
             return {'FINISHED'}
-        name = masks.GRASS if self.action == 'GRASS' else masks.LOWGROUND
-        if self.action == 'TOPOLOGY':
-            name = topo.LEVEL
-        toggle_preview(context, obj, '' if self.action == 'END' else name)
+        names = {'GRASS': masks.GRASS, 'LOWGROUND': masks.LOWGROUND, 'DRY_GRASS': masks.DRY_GRASS,
+                 'TOPOLOGY': topo.LEVEL, 'END': ''}
+        toggle_preview(context, obj, names[self.action])
         return {'FINISHED'}
 
 
@@ -213,7 +213,7 @@ class TSG_OT_grass_easing(bpy.types.Operator):
 
 class TSG_OT_clean_vegetation_groups(bpy.types.Operator):
     bl_idname = 'object.tsg_clean_vegetation_groups'
-    bl_label = 'Keep Only Grass and LowGround'
+    bl_label = 'Remove Legacy Vertex Groups'
     bl_description = 'Remove old empty generator groups. Original Geometry Nodes named attributes remain available'
     bl_options = {'REGISTER', 'UNDO'}
 

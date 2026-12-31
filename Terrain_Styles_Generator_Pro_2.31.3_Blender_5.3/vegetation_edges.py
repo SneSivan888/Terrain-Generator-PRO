@@ -47,6 +47,31 @@ def noise_pattern(title, lg, new, plug, calc, ramp, choose):
     return patches
 
 
+def attach_dry_grass(tree):
+    """Reuse the water and road gates before any vegetation or material filters."""
+    stores = {n.inputs['Name'].default_value: n for n in tree.nodes
+              if n.bl_idname == 'GeometryNodeStoreNamedAttribute'}
+    if masks.DRY_GRASS in stores:
+        return
+    gates = {n.label: n for n in tree.nodes if n.label in {'Dry neighbourhood or water off', 'Off road'}}
+    grass = stores.get(masks.GRASS)
+    if len(gates) != 2 or not grass or not grass.inputs['Geometry'].is_linked:
+        raise ValueError('Missing grass, water or road nodes in this terrain.')
+    new, plug, calc, _, _, section = masks.mask_tools(tree)
+    section('Geo-Scatter • Grass on all dry land', (3500, -19200))
+    # These binary fields already protect faces across the waterline and
+    # road shoulders. Off road uses Road_Only, never the rock slope exclusion.
+    weight = calc('MULTIPLY', 'All dry land outside roads', 0,
+                  gates['Dry neighbourhood or water off'].outputs[0], gates['Off road'].outputs[0])
+    store = new('GeometryNodeStoreNamedAttribute', masks.DRY_GRASS, 1)
+    store.data_type, store.domain = 'FLOAT', 'POINT'
+    store.inputs['Name'].default_value = masks.DRY_GRASS
+    plug(weight, store.inputs['Value'])
+    port = grass.inputs['Geometry']
+    plug(port.links[0].from_socket, store.inputs['Geometry'])
+    plug(store.outputs['Geometry'], port)
+
+
 def attach(tree, controls):
     """Extend the existing branches, keeping their strict fallback and masks."""
     by_label = {n.label: n for n in tree.nodes if n.label}

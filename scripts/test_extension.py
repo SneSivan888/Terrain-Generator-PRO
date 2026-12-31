@@ -787,6 +787,152 @@ def test_performance(bpy, addon):
     print("Template, timed preview, independent render and mesh output passed", flush=True)
 
 
+def test_dry_grass(bpy, addon):
+    """The all-land mask depends only on the flooded area and actual road."""
+    from terrain_styles_53 import landscape_masks as masks
+    ops = addon.operators
+    assert bpy.ops.mesh.tsg_generate() == {"FINISHED"}
+    obj = bpy.context.object
+    mod = ops.modifier(obj)
+    name = masks.DRY_GRASS
+    assert name in obj.vertex_groups
+    assert name in {item[0] for item in masks.MASK_ITEMS}
+    obj.tsg_landscape.asset_mask = name
+
+    def evaluate(**changes):
+        for key, value in changes.items():
+            ops.set_input(mod, key.replace("_", " "), value)
+        obj.update_tag()
+        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        attr = mesh.attributes[name]
+        assert attr.domain == "POINT" and attr.data_type == "FLOAT"
+        weights = [v.value for v in attr.data]
+        assert set(weights) <= {0., 1.}
+        return mesh, weights
+
+    mesh, weights = evaluate(Vertices_X=65, Vertices_Y=65, Adaptive_Terrain_Topology=False,
+                             Show_Water=False, Grass_Density=0., Grass_Noise=True,
+                             Road_Includes_Rock_Slopes=True, Show_Outcrop=True)
+    assert all(weights) and not any(v.value for v in mesh.attributes[masks.GRASS].data)
+    assert bpy.ops.object.tsg_vegetation(action="DRY_GRASS") == {"FINISHED"}
+    assert addon.vegetation.preview_name(mod) == name
+    assert bpy.ops.object.tsg_vegetation(action="DRY_GRASS") == {"FINISHED"}
+    assert not addon.vegetation.preview_name(mod)
+
+    # A small high water plane floods only its footprint. The plane itself
+    # must stay clear even after lowering it beneath the entire landscape.
+    mesh, weights = evaluate(Show_Water=True, Water_Level=100., Water_Scale_X=.4, Water_Scale_Y=.4)
+    for vertex, weight in zip(mesh.vertices, weights):
+        radius = max(abs(vertex.co.x), abs(vertex.co.y))
+        if radius <= 8.:
+            assert not weight
+        if radius > 10.:
+            assert weight
+    assert not any(evaluate(Water_Scale_X=1., Water_Scale_Y=1.)[1])
+    mesh, weights = evaluate(Water_Level=-100.)
+    assert sum(weights) == 65 * 65 and len(weights) == 65 * 65 + 4
+
+    curve = bpy.data.curves.new("Dry grass path", "CURVE")
+    curve.dimensions = "3D"
+    line = curve.splines.new("POLY")
+    line.points.add(1)
+    line.points[0].co, line.points[1].co = (0., -25., 0., 1.), (0., 25., 0., 1.)
+    road = bpy.data.objects.new("Grass test road", curve)
+    bpy.context.collection.objects.link(road)
+    road.location = obj.location
+    mesh, weights = evaluate(Road_Curve=road, Road_Width=3., Road_Feather=.5)
+    for vertex, weight in zip(mesh.vertices, weights):
+        if abs(vertex.co.x) < 2.:
+            assert not weight
+        if abs(vertex.co.x) > 3. and vertex.co.z > -100.:
+            assert weight
+    assert sum(evaluate(Road_Scatter_Margin=2.)[1]) < sum(weights)
+    road.location.x += 8.
+    mesh, moved = evaluate(Road_Scatter_Margin=0.)
+    assert moved != weights
+    assert all(w for v, w in zip(mesh.vertices, moved) if abs(v.co.x) < 2.)
+    mesh, mixed = evaluate(Water_Level=0., Adaptive_Terrain_Topology=True)
+    assert any(mixed) and not all(mixed)
+    for vertex, weight in zip(mesh.vertices, mixed):
+        if vertex.co.z <= 0. or abs(vertex.co.x - 8.) < 2.:
+            assert not weight
+    copy = addon.mesh_detail.convert(bpy.context, obj, "MESH", 0, False)
+    group = copy.vertex_groups[name]
+    assert len(copy.data.vertices) == len(mixed)
+    assert [next((g.weight for g in v.groups if g.group == group.index), 0.)
+            for v in copy.data.vertices] == mixed
+    print("All Dry Land grass, wet and road exclusions, preview and mesh weights passed", flush=True)
+
+    # At zero the old binary mask stays exact. Wider bands should be
+    # monotone and cannot add density on a road or flooded face.
+    def faded(**changes):
+        for key, value in changes.items():
+            ops.set_input(mod, key.replace("_", " "), value)
+        obj.update_tag()
+        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        return {key: [v.value for v in mesh.attributes[key].data] for key in
+                (name, "tsg_layer_shore", masks.TRANSITION, masks.GRASS, masks.LOWGROUND)}
+
+    original = faded(Show_Water=True, Water_Level=3., Beach_Width=6., Beach_Rise=4.,
+                     Show_Outcrop=False, Adaptive_Terrain_Topology=False)
+    shore = faded(Dry_Grass_Water_Fade=5.)
+    roadside = faded(Dry_Grass_Water_Fade=0., Dry_Grass_Road_Fade=4.)
+    both = faded(Dry_Grass_Water_Fade=5.)
+    for values in (shore, roadside, both):
+        assert any(0. < w < 1. for w in values[name])
+        assert all(0. <= w <= old for w, old in zip(values[name], original[name]))
+        for key in values.keys() - {name}:
+            assert values[key] == original[key]
+    assert both[name] == list(map(min, shore[name], roadside[name]))
+    assert shore[name] != roadside[name]
+    assert sum(faded(Dry_Grass_Water_Fade=10.)[name]) < sum(both[name])
+    assert sum(faded(Dry_Grass_Water_Fade=5., Dry_Grass_Road_Fade=8.)[name]) < sum(both[name])
+
+    # The beach edge changes only above the waterline and leaves the
+    # independent Geo-Scatter shore profile and dry grass untouched.
+    medium = faded(Dry_Grass_Road_Fade=4., Beach_Terrain_Blend=.5)
+    sharp = faded(Beach_Terrain_Blend=0.)
+    shore_key = "tsg_layer_shore"
+    for key in both.keys() - {shore_key}:
+        assert sharp[key] == medium[key] == both[key]
+    mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    assert sum(both[shore_key]) < sum(medium[shore_key]) < sum(sharp[shore_key])
+    for v, soft, mid, hard in zip(mesh.vertices, both[shore_key], medium[shore_key], sharp[shore_key]):
+        if v.co.z < 3.:
+            assert hard == mid == soft
+        else:
+            assert hard in (0., 1.) and soft <= mid + 1e-6 and mid <= hard + 1e-6
+    assert faded(Beach_Terrain_Blend=1.) == both
+
+    # Exclusion uses the material beach, including its partially blended
+    # edge, without changing the other scatter masks or the beach itself.
+    assert not ops.socket(mod, masks.EXCLUDE_BEACH).value
+    assert not ops.socket(mod, masks.FOLLOW_BEACH_BLEND).value
+    strict = faded(Dry_Grass_Exclude_Beach=True)
+    mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    assert 0 < sum(strict[name]) < sum(both[name])
+    for face in mesh.polygons:
+        if any(both[shore_key][i] > 0. for i in face.vertices):
+            assert all(strict[name][i] == 0. for i in face.vertices)
+    blended = faded(Dry_Grass_Follow_Terrain_Blend=True)
+    assert sum(strict[name]) < sum(blended[name]) < sum(both[name])
+    for key in both.keys() - {name}:
+        assert strict[key] == blended[key] == both[key]
+    for base, grass, sand in zip(both[name], blended[name], both[shore_key]):
+        assert abs(grass - base * (1. - sand)) < 1e-6
+    hard = faded(Beach_Terrain_Blend=0.)
+    assert all(w == 0. if sand else w == old for old, w, sand in
+               zip(sharp[name], hard[name], sharp[shore_key]))
+    assert faded(Beach_Terrain_Blend=1., Dry_Grass_Exclude_Beach=False) == both
+    narrow = faded(Dry_Grass_Exclude_Beach=True, Dry_Grass_Follow_Terrain_Blend=False, Beach_Width=1.)
+    assert sum(narrow[name]) > sum(strict[name])
+    dry = faded(Show_Water=False)
+    assert dry == faded(Dry_Grass_Exclude_Beach=False)
+    assert all(faded(Dry_Grass_Exclude_Beach=True, Road_Curve=None)[name])
+    print("Beach exclusion, blended grass edge and dry fallback passed", flush=True)
+    print("Independent water and road fades and landward beach blend passed", flush=True)
+
+
 def test_terrain_presets(bpy, addon):
     from terrain_styles_53 import terrain_presets as library, performance
     ops = addon.operators
@@ -1000,6 +1146,7 @@ def check(archive, directory):
         test_performance(bpy, addon)
         test_terrain_presets(bpy, addon)
         test_extended_heightmap(bpy, addon)
+        test_dry_grass(bpy, addon)
     finally:
         addon.unregister()
 
